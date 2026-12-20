@@ -13,5 +13,5 @@ The multiplayer mode will allow to play againts another player using **matchmaki
 - After the the final round, a winning or draw screen appears.
 - When players choose to replay, coins goes back to zero.
 
-> [NOTE]
+> [!NOTE]
 > Multiplayer coins are ephemephemeral and can not be used in solo campaign. Solo coins can't be used in multiplayer either.

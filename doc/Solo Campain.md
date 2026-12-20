@@ -39,5 +39,5 @@ The player has to fight for **10 rounds** against different random opponents. Af
 
 The **prize pool** increases with **each round**, but completing all 10 rounds grants a **bonus**.
 
-> [NOTE]
+> [!NOTE]
 > These coins are only available in the solo campaign mode. It cannot be used in multiplayer.
