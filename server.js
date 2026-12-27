@@ -78,23 +78,14 @@ function createSimulation() {
 
 		const hb_bodies = [];
 		for (const hb of p_data.hitboxes) {
-			const body = Matter.Bodies.fromVertices(pos.x, pos.y, [hb.local_vertices], {
-				label: `${part_name}_${hb.id}`,
-				collisionFilter: { group: fighter_group }
-			});
+			const body = Matter.Bodies.fromVertices(pos.x, pos.y, [hb.local_vertices]);
+			for (const sub of body.parts) sub.collisionFilter.group = fighter_group;
 			hb_bodies.push(body);
 		}
 
-		let main_body;
-		if (hb_bodies.length === 1) {
-			main_body = hb_bodies[0];
-		} else {
-			main_body = Matter.Body.create({
-				parts: hb_bodies,
-				label: part_name,
-				collisionFilter: { group: fighter_group }
-			});
-		}
+		let main_body = hb_bodies.length === 1 ? hb_bodies[0] : Matter.Body.create({ parts: hb_bodies });
+		main_body.collisionFilter.group = fighter_group;
+		for (const sub of main_body.parts) sub.collisionFilter.group = fighter_group;
 		main_body.label = part_name;
 		fighter_bodies[part_name] = main_body;
 		Matter.Composite.add(engine.world, main_body);
@@ -224,9 +215,24 @@ const server = new Server(8012, __dirname, srv => {
 		});
 	});
 
-	setInterval(() => {
-		Matter.Engine.update(sim.engine, 1000 / 60);
+	let last_time = performance.now();
+	let accumulator = 0;
+	const time_step = 1000 / 60;
 
+	setInterval(() => {
+		const now = performance.now();
+		let delta = now - last_time;
+		last_time = now;
+		if (delta > 100) delta = 100;
+
+		accumulator += delta;
+		while (accumulator >= time_step) {
+			Matter.Engine.update(sim.engine, time_step);
+			accumulator -= time_step;
+		}
+	}, 1000 / 60);
+
+	setInterval(() => {
 		const state_parts = {};
 		for (const part_name in sim.fighter_bodies) {
 			const b = sim.fighter_bodies[part_name];
@@ -237,6 +243,6 @@ const server = new Server(8012, __dirname, srv => {
 			};
 		}
 
-		srv.io.emit('state', { parts: state_parts });
-	}, 1000 / 60);
+		srv.io.emit('state', { t: Date.now(), parts: state_parts });
+	}, 1000 / 30);
 });
