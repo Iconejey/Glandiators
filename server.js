@@ -9,6 +9,26 @@ Matter.Common.setDecomp(polyDecomp);
 const skeleton_path = path.join(__dirname, 'fighter_skeleton.json');
 const skeleton_data = JSON.parse(fs.readFileSync(skeleton_path, 'utf8'));
 
+function normalizeAngle(angle) {
+	let a = angle % (2 * Math.PI);
+	if (a > Math.PI) a -= 2 * Math.PI;
+	if (a < -Math.PI) a += 2 * Math.PI;
+	return a;
+}
+
+const joint_limits = [
+	{ parent: 'waist', child: 'torso', min: -0.5, max: 0.5 },
+	{ parent: 'torso', child: 'head', min: -0.6, max: 0.6 },
+	{ parent: 'torso', child: 'front_upperarm', min: -2.8, max: 2.8 },
+	{ parent: 'torso', child: 'back_upperarm', min: -2.8, max: 2.8 },
+	{ parent: 'front_upperarm', child: 'front_forearm', min: -2.6, max: 0.0 },
+	{ parent: 'back_upperarm', child: 'back_forearm', min: -2.6, max: 0.0 },
+	{ parent: 'waist', child: 'front_upperleg', min: -1.8, max: 1.8 },
+	{ parent: 'waist', child: 'back_upperleg', min: -1.8, max: 1.8 },
+	{ parent: 'front_upperleg', child: 'front_lowerleg', min: 0.0, max: 2.6 },
+	{ parent: 'back_upperleg', child: 'back_lowerleg', min: 0.0, max: 2.6 }
+];
+
 function createSimulation() {
 	const engine = Matter.Engine.create();
 
@@ -96,6 +116,27 @@ function createSimulation() {
 		});
 		Matter.Composite.add(engine.world, constraint);
 	}
+
+	Matter.Events.on(engine, 'beforeUpdate', () => {
+		for (const limit of joint_limits) {
+			const parent_b = fighter_bodies[limit.parent];
+			const child_b = fighter_bodies[limit.child];
+			if (!parent_b || !child_b) continue;
+
+			const rel = normalizeAngle(child_b.angle - parent_b.angle);
+			if (rel < limit.min) {
+				Matter.Body.setAngle(child_b, parent_b.angle + limit.min);
+				if (child_b.angularVelocity < parent_b.angularVelocity) {
+					Matter.Body.setAngularVelocity(child_b, parent_b.angularVelocity);
+				}
+			} else if (rel > limit.max) {
+				Matter.Body.setAngle(child_b, parent_b.angle + limit.max);
+				if (child_b.angularVelocity > parent_b.angularVelocity) {
+					Matter.Body.setAngularVelocity(child_b, parent_b.angularVelocity);
+				}
+			}
+		}
+	});
 
 	return {
 		engine: engine,
