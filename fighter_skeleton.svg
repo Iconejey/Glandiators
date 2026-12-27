@@ -1,0 +1,60 @@
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="fighter_skeleton">
+<rect width="256" height="256" fill="white"/>
+<g id="front_upperarm">
+<path id="hitbox" opacity="0.75" d="M155.002 43.878L156.084 78.8486L160.783 83.6248L165.244 80.4282C165.738 65.823 167.957 59.2281 168.451 44.6229L161.78 37.9023L155.002 43.878Z" fill="#77ABFF"/>
+<circle id="joint_front_shoulder" cx="161.524" cy="44.9182" r="0.984065" fill="black"/>
+<circle id="joint_front_elbow" cx="161.097" cy="78.2322" r="0.984065" fill="black"/>
+</g>
+<g id="front_forearm">
+<path id="hitbox_2" opacity="0.75" d="M176.229 46.2206L176.939 76.0716L180.192 79.2539L183.142 75.6302L185.7 47.7579L181.878 41.9711L176.229 46.2206Z" fill="#74DFFF"/>
+<ellipse id="joint_front_elbow_2" cx="180.896" cy="47.8513" rx="0.973726" ry="0.984065" transform="rotate(-166.71 180.896 47.8513)" fill="black"/>
+</g>
+<g id="front_upperleg">
+<path id="hitbox_3" opacity="0.75" d="M155.138 109.48L156.785 150.352L163.659 154.9L169.124 150.137C169.6 135.678 172.253 126.873 172.729 112.414L164.924 103.101L155.138 109.48Z" fill="#9678FA"/>
+<circle id="joint_front_hip" cx="164.61" cy="111.617" r="0.984065" fill="black"/>
+<circle id="joint_front_knee" cx="162.995" cy="149.342" r="0.984065" fill="black"/>
+</g>
+<g id="front_lowerleg">
+<path id="hitbox_4" opacity="0.75" d="M181.205 109.163L182.272 145.115L190.757 145.517L193.293 110.646L188.244 104.784L181.205 109.163Z" fill="#CC74FF"/>
+<path id="hitbox_5" opacity="0.75" d="M193.709 145.805L181.788 144.71L181.91 153.088L195.196 152.603L196.906 149.024L193.709 145.805Z" fill="#CC74FF"/>
+<circle id="joint_front_knee_2" cx="187.413" cy="110.018" r="0.984065" fill="black"/>
+</g>
+<g id="waist">
+<path id="hitbox_6" opacity="0.75" d="M135.476 171.586L123.667 182.41L113.334 182.41L101 171.592L103.001 154.365L109.89 146L126.127 146L132.523 154.365L135.476 171.586Z" fill="#8AFC7B"/>
+<circle id="joint_spine" cx="117.762" cy="153.38" r="0.984065" fill="black"/>
+<circle id="joint_back_hip" cx="107.484" cy="174.576" r="0.984065" fill="black"/>
+<circle id="joint_front_hip_2" cx="129.484" cy="174.576" r="0.984065" fill="black"/>
+</g>
+<g id="torso">
+<path id="hitbox_7" opacity="0.75" d="M95 96.1986L99.8271 88.6231L118.355 85.3506L136.916 88.6231L141.251 96.1986L133.544 126.5L127.283 134.076H111.387L104.644 126.5L95 96.1986Z" fill="#FAD96C"/>
+<circle id="joint_neck" cx="118.618" cy="75.9841" r="0.984065" fill="black"/>
+<circle id="joint_spine_2" cx="118.618" cy="130.14" r="0.984065" fill="black"/>
+<circle id="joint_front_shoulder_2" cx="138.339" cy="94.7928" r="0.984065" fill="black"/>
+<circle id="joint_back_shoulder" cx="99" cy="94.3346" r="0.984065" fill="black"/>
+</g>
+<g id="head">
+<path id="hitbox_8" opacity="0.75" d="M118.809 38L127.159 42.3234L130.618 52.761L127.159 63.1986L118.809 67.522L110.459 63.1986L107 52.761L110.459 42.3234L118.809 38Z" fill="#FB7676"/>
+<circle id="joint_neck_2" cx="118.809" cy="58.5698" r="0.984065" fill="black"/>
+</g>
+<g id="back_upperleg">
+<path id="hitbox_9" opacity="0.75" d="M62.0494 110.448L63.1821 151.337L69.9982 155.971L75.5234 151.277C76.1806 136.825 78.9444 128.054 79.6016 113.603L71.9147 104.192L62.0494 110.448Z" fill="#9678FA"/>
+<circle id="joint_back_hip_2" cx="71.4936" cy="112.703" r="0.984066" fill="black"/>
+<circle id="joint_back_knee" cx="69.4042" cy="150.405" r="0.984066" fill="black"/>
+</g>
+<g id="back_lowerleg">
+<path id="hitbox_10" opacity="0.75" d="M41.7737 110.632L42.2374 146.596L50.714 147.14L53.8355 112.316L48.8851 106.371L41.7737 110.632Z" fill="#CC74FF"/>
+<path id="hitbox_11" opacity="0.75" d="M53.6608 147.478L41.7597 146.182L41.742 154.561L55.0334 154.3L56.8032 150.75L53.6608 147.478Z" fill="#CC74FF"/>
+<circle id="joint_back_knee_2" cx="47.967" cy="111.591" r="0.984065" fill="black"/>
+</g>
+<g id="back_upperarm">
+<path id="hitbox_12" opacity="0.75" d="M63.4978 47.5554L64.6515 82.5237L69.3611 87.2902L73.8155 84.0845C74.2796 69.4784 76.4842 62.8789 76.9483 48.2727L70.2634 41.5658L63.4978 47.5554Z" fill="#77ABFF"/>
+<circle id="joint_back_shoulder_2" cx="70.022" cy="48.5822" r="0.984066" fill="black"/>
+<circle id="joint_back_elbow" cx="69.6633" cy="81.897" r="0.984066" fill="black"/>
+</g>
+<g id="back_forearm">
+<path id="hitbox_13" opacity="0.75" d="M49.8453 48.7309L50.9221 78.5709L54.214 81.7131L57.1185 78.0533L59.3342 50.1518L55.4418 44.4124L49.8453 48.7309Z" fill="#74DFFF"/>
+<ellipse id="joint_back_elbow_2" cx="54.5319" cy="50.3042" rx="0.973726" ry="0.984065" transform="rotate(-167.414 54.5319 50.3042)" fill="black"/>
+</g>
+</g>
+</svg>

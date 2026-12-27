@@ -32,7 +32,7 @@ An admin tool will allow adding new SVG files and defining :
 
 ## Animations and Physics
 
-Instead of using traditional animation with detailed keyframes and state machines, we want to run entirely on physics. A **Matter.js** physics engine will run in the **backend** alongside a **neural network** model trained with **reinforcement learning (RL)** that applies **joint torques** every **tick (60 Hz)**. This method inspired by Angular Motors / PD Controller in **robotics** allows for natural and fun **active ragdoll** movements and **fault-tolerant locomotion**.
+Instead of using traditional animation with detailed keyframes and state machines, we want to run entirely on physics. A **Matter.js** physics engine will run in the **backend** alongside a **neural network** model using an **ONNX** file trained with **reinforcement learning (RL)** that applies **joint torques** every **tick (60 Hz)**. This method inspired by Angular Motors / PD Controller in **robotics** allows for natural and fun **active ragdoll** movements and **fault-tolerant locomotion**.
 
 An admin tool will allow defining a context (start position, weapon used, user inputs...) and then define the fighter root's position and joint angles for multiple keyframes with timecodes.
 
