@@ -1,6 +1,7 @@
 class RagdollFighter extends CustomComponent {
 	connectedCallback() {
 		this.skeleton = null;
+		this.dragging_part = null;
 
 		this.socketListener('init', data => {
 			this.skeleton = data.skeleton;
@@ -19,6 +20,46 @@ class RagdollFighter extends CustomComponent {
 			if (!this.skeleton || !state?.parts) return;
 			this.renderFighter(state.parts);
 		});
+
+		this.addEventListener('pointerdown', e => this.onPointerDown(e));
+		window.addEventListener('pointermove', e => this.onPointerMove(e));
+		window.addEventListener('pointerup', e => this.onPointerUp(e));
+		window.addEventListener('pointercancel', e => this.onPointerUp(e));
+	}
+
+	getStageCoords(e) {
+		const $stage = $('#stage');
+		const rect = $stage.getBoundingClientRect();
+		const world_x = (e.clientX - rect.left) * (1200 / rect.width);
+		const world_y = (e.clientY - rect.top) * (800 / rect.height);
+		return { x: world_x, y: world_y };
+	}
+
+	onPointerDown(e) {
+		const $svg = e.target.closest('svg.body-part');
+		if (!$svg) return;
+
+		const class_list = Array.from($svg.classList);
+		const part_class = class_list.find(c => c.startsWith('part-'));
+		if (!part_class) return;
+
+		const part_name = part_class.replace(/^part-/, '');
+		const coords = this.getStageCoords(e);
+
+		this.dragging_part = part_name;
+		this.emit('grab', { part: part_name, x: coords.x, y: coords.y });
+	}
+
+	onPointerMove(e) {
+		if (!this.dragging_part) return;
+		const coords = this.getStageCoords(e);
+		this.emit('drag', { x: coords.x, y: coords.y });
+	}
+
+	onPointerUp() {
+		if (!this.dragging_part) return;
+		this.emit('release');
+		this.dragging_part = null;
 	}
 
 	computeBounds() {

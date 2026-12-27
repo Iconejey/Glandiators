@@ -111,6 +111,8 @@ const server = new Server(8012, __dirname, srv => {
 	srv.useHTML();
 
 	srv.useSockets(socket => {
+		socket.mouse_constraint = null;
+
 		socket.emit('init', {
 			skeleton: skeleton_data,
 			floor: {
@@ -120,6 +122,51 @@ const server = new Server(8012, __dirname, srv => {
 				height: 40
 			}
 		});
+
+		socket.on('grab', data => {
+			if (!data?.part || !sim.fighter_bodies[data.part]) return;
+			const body = sim.fighter_bodies[data.part];
+
+			if (socket.mouse_constraint) {
+				Matter.Composite.remove(sim.engine.world, socket.mouse_constraint);
+				socket.mouse_constraint = null;
+			}
+
+			const dx = data.x - body.position.x;
+			const dy = data.y - body.position.y;
+			const cos_t = Math.cos(-body.angle);
+			const sin_t = Math.sin(-body.angle);
+
+			const local_x = dx * cos_t - dy * sin_t;
+			const local_y = dx * sin_t + dy * cos_t;
+
+			socket.mouse_constraint = Matter.Constraint.create({
+				bodyA: body,
+				pointA: { x: local_x, y: local_y },
+				pointB: { x: data.x, y: data.y },
+				stiffness: 0.25,
+				damping: 0.05,
+				length: 0
+			});
+
+			Matter.Composite.add(sim.engine.world, socket.mouse_constraint);
+		});
+
+		socket.on('drag', data => {
+			if (socket.mouse_constraint && data) {
+				socket.mouse_constraint.pointB = { x: data.x, y: data.y };
+			}
+		});
+
+		const releaseMouse = () => {
+			if (socket.mouse_constraint) {
+				Matter.Composite.remove(sim.engine.world, socket.mouse_constraint);
+				socket.mouse_constraint = null;
+			}
+		};
+
+		socket.on('release', releaseMouse);
+		socket.on('disconnect', releaseMouse);
 	});
 
 	setInterval(() => {

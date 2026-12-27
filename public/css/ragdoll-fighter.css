@@ -38,6 +38,12 @@ ragdoll-fighter {
 		overflow: visible;
 		will-change: transform;
 		contain: layout paint;
+		pointer-events: auto;
+		cursor: grab;
+
+		&:active {
+			cursor: grabbing;
+		}
 
 		& .hitbox {
 			fill: #58a6ff;
