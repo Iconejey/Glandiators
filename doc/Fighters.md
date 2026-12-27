@@ -84,3 +84,6 @@ Each training level's result will be saved so that when admin needs to train aga
 
 > [!WARNING]
 > Level 2 and 3 cannot solely learn from a standing position as it could cause the model to forget level 1 (being able to stand). To prevent this, the starting position will be completely random 20% of the time.
+
+> [!NOTE]
+> Level 1 and 2 will be trained using dedicated scripts instead of automated socket requests to a server on the training machine.
