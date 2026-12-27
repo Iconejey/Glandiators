@@ -100,7 +100,8 @@ function createSimulation() {
 	return {
 		engine: engine,
 		floor_body: floor_body,
-		fighter_bodies: fighter_bodies
+		fighter_bodies: fighter_bodies,
+		part_positions: part_positions
 	};
 }
 
@@ -167,6 +168,19 @@ const server = new Server(8012, __dirname, srv => {
 
 		socket.on('release', releaseMouse);
 		socket.on('disconnect', releaseMouse);
+
+		socket.on('reset', () => {
+			releaseMouse();
+			for (const part_name in sim.fighter_bodies) {
+				const b = sim.fighter_bodies[part_name];
+				const initial_pos = sim.part_positions[part_name];
+
+				Matter.Body.setPosition(b, initial_pos);
+				Matter.Body.setAngle(b, 0);
+				Matter.Body.setVelocity(b, { x: 0, y: 0 });
+				Matter.Body.setAngularVelocity(b, 0);
+			}
+		});
 	});
 
 	setInterval(() => {

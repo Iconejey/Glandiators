@@ -25,6 +25,9 @@ class RagdollFighter extends CustomComponent {
 		window.addEventListener('pointermove', e => this.onPointerMove(e));
 		window.addEventListener('pointerup', e => this.onPointerUp(e));
 		window.addEventListener('pointercancel', e => this.onPointerUp(e));
+		window.addEventListener('keydown', e => {
+			if (e.key?.toLowerCase() === 'r') this.emit('reset');
+		});
 	}
 
 	getStageCoords(e) {
