@@ -246,16 +246,10 @@ function parseSkeletonSvg(input_svg_path) {
 }
 
 const input_file = path.join(__dirname, 'fighter_skeleton.svg');
-const output_file_root = path.join(__dirname, 'fighter_skeleton.json');
-const output_file_public = path.join(__dirname, 'public', 'fighter_skeleton.json');
+const output_file = path.join(__dirname, 'fighter_skeleton.json');
 
 const result_data = parseSkeletonSvg(input_file);
 const json_output = JSON.stringify(result_data, null, 2);
 
-fs.writeFileSync(output_file_root, json_output, 'utf8');
-console.log(`Successfully generated ${output_file_root}`);
-
-if (fs.existsSync(path.join(__dirname, 'public'))) {
-	fs.writeFileSync(output_file_public, json_output, 'utf8');
-	console.log(`Successfully copied to ${output_file_public}`);
-}
+fs.writeFileSync(output_file, json_output, 'utf8');
+console.log(`Successfully generated ${output_file}`);

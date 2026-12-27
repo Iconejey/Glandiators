@@ -1,6 +1,140 @@
 const Server = require('nolib/backend/server');
+const Matter = require('matter-js');
+const polyDecomp = require('poly-decomp');
+const fs = require('fs');
+const path = require('path');
+
+Matter.Common.setDecomp(polyDecomp);
+
+const skeleton_path = path.join(__dirname, 'fighter_skeleton.json');
+const skeleton_data = JSON.parse(fs.readFileSync(skeleton_path, 'utf8'));
+
+function createSimulation() {
+	const engine = Matter.Engine.create();
+
+	const floor_body = Matter.Bodies.rectangle(600, 700, 1200, 40, {
+		isStatic: true,
+		label: 'floor'
+	});
+	Matter.Composite.add(engine.world, floor_body);
+
+	const root_pos = { x: 600, y: 250 };
+	const part_positions = { waist: root_pos };
+
+	const connections = [
+		{ parent: 'waist', child: 'torso', joint: 'spine' },
+		{ parent: 'torso', child: 'head', joint: 'neck' },
+		{ parent: 'torso', child: 'front_upperarm', joint: 'front_shoulder' },
+		{ parent: 'front_upperarm', child: 'front_forearm', joint: 'front_elbow' },
+		{ parent: 'torso', child: 'back_upperarm', joint: 'back_shoulder' },
+		{ parent: 'back_upperarm', child: 'back_forearm', joint: 'back_elbow' },
+		{ parent: 'waist', child: 'front_upperleg', joint: 'front_hip' },
+		{ parent: 'front_upperleg', child: 'front_lowerleg', joint: 'front_knee' },
+		{ parent: 'waist', child: 'back_upperleg', joint: 'back_hip' },
+		{ parent: 'back_upperleg', child: 'back_lowerleg', joint: 'back_knee' }
+	];
+
+	for (const conn of connections) {
+		const j_data = skeleton_data.joints[conn.joint];
+		const is_parent_a = j_data.part_a === conn.parent;
+		const parent_pos = part_positions[conn.parent];
+		const local_parent = is_parent_a ? j_data.local_position_a : j_data.local_position_b;
+		const local_child = is_parent_a ? j_data.local_position_b : j_data.local_position_a;
+
+		const world_joint_x = parent_pos.x + local_parent.x;
+		const world_joint_y = parent_pos.y + local_parent.y;
+
+		const child_x = world_joint_x - local_child.x;
+		const child_y = world_joint_y - local_child.y;
+		part_positions[conn.child] = { x: child_x, y: child_y };
+	}
+
+	const fighter_group = Matter.Body.nextGroup(true);
+	const fighter_bodies = {};
+
+	for (const part_name in skeleton_data.body_parts) {
+		const p_data = skeleton_data.body_parts[part_name];
+		const pos = part_positions[part_name];
+
+		const hb_bodies = [];
+		for (const hb of p_data.hitboxes) {
+			const body = Matter.Bodies.fromVertices(pos.x, pos.y, [hb.local_vertices], {
+				label: `${part_name}_${hb.id}`,
+				collisionFilter: { group: fighter_group }
+			});
+			hb_bodies.push(body);
+		}
+
+		let main_body;
+		if (hb_bodies.length === 1) {
+			main_body = hb_bodies[0];
+		} else {
+			main_body = Matter.Body.create({
+				parts: hb_bodies,
+				label: part_name,
+				collisionFilter: { group: fighter_group }
+			});
+		}
+		main_body.label = part_name;
+		fighter_bodies[part_name] = main_body;
+		Matter.Composite.add(engine.world, main_body);
+	}
+
+	for (const j_name in skeleton_data.joints) {
+		const j_data = skeleton_data.joints[j_name];
+		const body_a = fighter_bodies[j_data.part_a];
+		const body_b = fighter_bodies[j_data.part_b];
+
+		const constraint = Matter.Constraint.create({
+			bodyA: body_a,
+			bodyB: body_b,
+			pointA: j_data.local_position_a,
+			pointB: j_data.local_position_b,
+			stiffness: 0.9,
+			length: 0,
+			label: `joint_${j_name}`
+		});
+		Matter.Composite.add(engine.world, constraint);
+	}
+
+	return {
+		engine: engine,
+		floor_body: floor_body,
+		fighter_bodies: fighter_bodies
+	};
+}
+
+const sim = createSimulation();
 
 const server = new Server(8012, __dirname, srv => {
 	srv.useLogs();
 	srv.useHTML();
+
+	srv.useSockets(socket => {
+		socket.emit('init', {
+			skeleton: skeleton_data,
+			floor: {
+				x: sim.floor_body.position.x,
+				y: sim.floor_body.position.y,
+				width: 1200,
+				height: 40
+			}
+		});
+	});
+
+	setInterval(() => {
+		Matter.Engine.update(sim.engine, 1000 / 60);
+
+		const state_parts = {};
+		for (const part_name in sim.fighter_bodies) {
+			const b = sim.fighter_bodies[part_name];
+			state_parts[part_name] = {
+				x: Number(b.position.x.toFixed(2)),
+				y: Number(b.position.y.toFixed(2)),
+				angle: Number(b.angle.toFixed(4))
+			};
+		}
+
+		srv.io.emit('state', { parts: state_parts });
+	}, 1000 / 60);
 });

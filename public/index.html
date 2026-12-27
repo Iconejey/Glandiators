@@ -6,10 +6,17 @@
 		<description>Le combat des glandus !</description>
 
 		<!-- Styles -->
-		<styles srcs="global" />
+		<styles srcs="global, ragdoll-fighter" />
 
 		<!-- Components -->
-		<components srcs="" />
+		<components srcs="ragdoll-fighter" />
 	</head>
-	<body></body>
+	<body>
+		<div id="stage">
+			<svg id="floor-stage" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid meet">
+				<rect id="floor" class="floor" x="0" y="680" width="1200" height="40" />
+			</svg>
+			<ragdoll-fighter></ragdoll-fighter>
+		</div>
+	</body>
 </html>

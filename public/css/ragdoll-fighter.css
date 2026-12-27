@@ -1,0 +1,61 @@
+#stage {
+	position: relative;
+	width: 1200px;
+	height: 800px;
+	background-color: #0d1117;
+	overflow: hidden;
+	margin: 0 auto;
+
+	& #floor-stage {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+
+		& .floor {
+			fill: #21262d;
+			stroke: #30363d;
+			stroke-width: 2px;
+		}
+	}
+}
+
+ragdoll-fighter {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+	contain: layout paint;
+
+	& svg.body-part {
+		position: absolute;
+		top: 0;
+		left: 0;
+		overflow: visible;
+		will-change: transform;
+		contain: layout paint;
+
+		& .hitbox {
+			fill: #58a6ff;
+			stroke: #f0f6fc;
+			stroke-width: 1.5px;
+			opacity: 0.85;
+		}
+
+		&.part-head .hitbox {
+			fill: #ff7b72;
+		}
+
+		&.part-torso .hitbox {
+			fill: #d2a8ff;
+		}
+
+		&.part-waist .hitbox {
+			fill: #7ee787;
+		}
+	}
+}
