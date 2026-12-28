@@ -79,8 +79,8 @@ class RagdollLevel1Env:
         ], device=self.device, dtype=torch.float32)
 
         self.max_torques = torch.tensor([
-            1500.0, 800.0, 1000.0, 800.0, 1000.0,
-            800.0, 1800.0, 1500.0, 1800.0, 1500.0
+            800.0, 500.0, 500.0, 400.0, 500.0,
+            400.0, 1000.0, 800.0, 1000.0, 800.0
         ], device=self.device, dtype=torch.float32)
 
         self.gravity = 980.0
@@ -98,6 +98,7 @@ class RagdollLevel1Env:
         self.vel = torch.zeros((num_envs, self.num_bodies, 2), device=self.device, dtype=torch.float32)
         self.angle = torch.zeros((num_envs, self.num_bodies), device=self.device, dtype=torch.float32)
         self.ang_vel = torch.zeros((num_envs, self.num_bodies), device=self.device, dtype=torch.float32)
+        self.prev_actions = torch.zeros((num_envs, 10), device=self.device, dtype=torch.float32)
         self.step_count = torch.zeros(num_envs, device=self.device, dtype=torch.long)
         self.max_steps = 500
 
@@ -115,14 +116,16 @@ class RagdollLevel1Env:
             return self._get_obs(env_ids)
 
         waist_x = 600.0 + torch.randn(n, device=self.device) * 20.0
-        waist_y = 250.0 + torch.rand(n, device=self.device) * 250.0
+        # Spawn near standing height (240..290) so it learns upright balance directly
+        waist_y = 240.0 + torch.rand(n, device=self.device) * 50.0
         waist_pos = torch.stack([waist_x, waist_y], dim=1)
 
-        rand_angles = (torch.rand((n, self.num_bodies), device=self.device) - 0.5) * 0.4
+        rand_angles = (torch.rand((n, self.num_bodies), device=self.device) - 0.5) * 0.2
         
         self.angle[env_ids] = rand_angles
-        self.vel[env_ids] = torch.randn((n, self.num_bodies, 2), device=self.device) * 3.0
-        self.ang_vel[env_ids] = torch.randn((n, self.num_bodies), device=self.device) * 0.1
+        self.vel[env_ids] = torch.randn((n, self.num_bodies, 2), device=self.device) * 2.0
+        self.ang_vel[env_ids] = torch.randn((n, self.num_bodies), device=self.device) * 0.05
+        self.prev_actions[env_ids] = 0.0
         self.step_count[env_ids] = 0
 
         for i in range(self.num_bodies):
@@ -229,7 +232,13 @@ class RagdollLevel1Env:
             self.angle += self.ang_vel * dt_s
 
         self.step_count += 1
-        reward = self._compute_reward(actions)
+        
+        # Action rate / smoothness penalty to eliminate sudden twitching and violent flailing
+        action_diff = actions - self.prev_actions
+        smoothness_penalty = torch.mean(action_diff ** 2, dim=1) * 0.4
+        self.prev_actions = actions.clone()
+
+        reward = self._compute_reward(actions, smoothness_penalty)
         dones = self._compute_dones()
         obs = self._get_obs(torch.arange(self.num_envs, device=self.device))
 
@@ -239,7 +248,7 @@ class RagdollLevel1Env:
 
         return obs, reward, dones
 
-    def _compute_reward(self, actions):
+    def _compute_reward(self, actions, smoothness_penalty):
         waist_y = self.pos[:, 0, 1]
         torso_y = self.pos[:, 1, 1]
         head_y = self.pos[:, 2, 1]
@@ -251,24 +260,29 @@ class RagdollLevel1Env:
         f_foot_y = self.pos[:, 8, 1]
         b_foot_y = self.pos[:, 10, 1]
 
-        # 1. Feet Ground Contact Factor: 1.0 when feet are at ground y=650..670, 0 when airborne
+        # 1. Feet Ground Contact Factor: strictly requires feet planted at y=650..665
         f_foot_dist = torch.abs(f_foot_y - 655.0)
         b_foot_dist = torch.abs(b_foot_y - 655.0)
-        foot_contact_ratio = torch.clamp(1.0 - (f_foot_dist + b_foot_dist) / 160.0, min=0.0, max=1.0)
+        foot_contact_ratio = torch.clamp(1.0 - (f_foot_dist + b_foot_dist) / 120.0, min=0.0, max=1.0)
 
-        # 2. Height Reward: Waist at standing height ~250 (conditioned on foot ground contact)
+        # 2. Height Reward: Waist at standing height ~250.
+        # Height reward is strictly multiplied by foot contact: jumping in mid-air yields ZERO height reward!
         height_above_ground = self.ground_y - waist_y
         target_height = 430.0 # 680 - 250
-        base_height_reward = torch.exp(-((height_above_ground - target_height) / 70.0) ** 2) * 4.0
-        height_reward = base_height_reward * (0.2 + 0.8 * foot_contact_ratio)
+        base_height_reward = torch.exp(-((height_above_ground - target_height) / 70.0) ** 2) * 6.0
+        height_reward = base_height_reward * foot_contact_ratio
 
-        # 3. Pelvis & Torso Upright Alignment: Pelvis upright (waist angle ~ 0.0), Torso slightly forward (~ 0.1 rad)
-        pelvis_upright_reward = torch.exp(- (waist_angle / 0.25) ** 2) * 2.0
-        torso_upright_reward = torch.exp(- ((torso_angle - 0.1) / 0.25) ** 2) * 2.0
+        # 3. Anti-Jumping Penalties: penalize upward waist velocity and airborne feet
+        is_airborne = (f_foot_y < 645.0) & (b_foot_y < 645.0)
+        airborne_penalty = is_airborne.float() * 4.0
+        upward_waist_vel = torch.clamp(-self.vel[:, 0, 1], min=0.0) / 100.0
+        upward_penalty = (upward_waist_vel ** 2) * 2.0
 
-        # 4. Fight Position Arms Posture:
-        # Front/Back shoulders slightly forward (~ 0.5 rad)
-        # Front/Back elbows bent in fight stance (~ -1.2 rad)
+        # 4. Pelvis & Torso Upright Alignment: Pelvis upright (waist angle ~ 0.0), Torso slightly forward (~ 0.1 rad)
+        pelvis_upright_reward = torch.exp(- (waist_angle / 0.25) ** 2) * 2.5
+        torso_upright_reward = torch.exp(- ((torso_angle - 0.1) / 0.25) ** 2) * 2.5
+
+        # 5. Fight Position Arms Posture:
         p_ang = self.angle[:, self.parent_indices]
         c_ang = self.angle[:, self.child_indices]
         rel_angles = torch.atan2(torch.sin(c_ang - p_ang), torch.cos(c_ang - p_ang))
@@ -285,26 +299,38 @@ class RagdollLevel1Env:
             torch.exp(- ((b_elbow_rel + 1.2) / 0.4) ** 2)
         ) * 0.75
 
-        # 5. Anti-Spinning Penalty (Heavy penalty on any rapid body rotation)
-        spin_penalty = torch.sum(self.ang_vel ** 2, dim=1) * 0.05
+        # 6. Anti-Spinning Penalty (High penalty on angular velocity across all body parts)
+        spin_penalty = torch.sum(self.ang_vel ** 2, dim=1) * 0.15
 
-        # 6. Stillness / Velocity Penalty (Encourage standing still without jittering/drifting)
-        waist_vel_penalty = torch.norm(self.vel[:, 0], dim=1) * 0.01 + torch.norm(self.vel[:, 1], dim=1) * 0.005
+        # 7. Stillness Reward & Velocity Penalty: reward standing still without swaying or drifting
+        waist_speed = torch.norm(self.vel[:, 0], dim=1)
+        stillness_reward = torch.exp(- (waist_speed / 25.0) ** 2) * 2.0
+        drift_penalty = (torch.abs(self.vel[:, 0, 0]) / 50.0) ** 2 * 0.5
 
-        # 7. Energy / Torque Penalty
-        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.1
+        # 8. Upper Body Ground Contact Penalty (Torso, Head, Knees, Arms touching or near floor)
+        non_foot_y = self.pos[:, [0, 1, 2, 3, 4, 5, 6, 7, 9], 1]
+        non_foot_touch = torch.clamp((non_foot_y - (self.ground_y - 45.0)) / 25.0, min=0.0)
+        upper_body_penalty = torch.sum(non_foot_touch, dim=1) * 4.0
 
-        # 8. Alive Reward
+        # 9. Energy / Torque Penalty (Encourage gentle, low-torque balance adjustments)
+        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.20
+
+        # 10. Alive Reward
         alive_reward = 1.0
 
         total_reward = (
             height_reward +
+            stillness_reward +
             pelvis_upright_reward +
             torso_upright_reward +
             arm_fight_posture +
             alive_reward -
             spin_penalty -
-            waist_vel_penalty -
+            airborne_penalty -
+            upward_penalty -
+            drift_penalty -
+            upper_body_penalty -
+            smoothness_penalty -
             torque_penalty
         )
 
@@ -312,16 +338,28 @@ class RagdollLevel1Env:
 
     def _compute_dones(self):
         waist_y = self.pos[:, 0, 1]
+        torso_y = self.pos[:, 1, 1]
+        head_y = self.pos[:, 2, 1]
         waist_ang_vel = torch.abs(self.ang_vel[:, 0])
         torso_ang_vel = torch.abs(self.ang_vel[:, 1])
 
-        # Done if waist touches ground (y > 640), airborne exploit (y < 180), wild spinning (> 8.0 rad/s), or max steps reached
-        too_low = waist_y > 640.0
-        airborne = waist_y < 180.0
-        spinning = (waist_ang_vel > 8.0) | (torso_ang_vel > 8.0)
+        f_foot_y = self.pos[:, 8, 1]
+        b_foot_y = self.pos[:, 10, 1]
+
+        # Terminate if ragdoll:
+        # 1. Collapses or sits (waist_y > 470)
+        # 2. Upper body hits ground (torso_y > 610 or head_y > 620)
+        # 3. Jumps into the air (waist_y < 210, or both feet high off the floor f_foot_y < 630 & b_foot_y < 630)
+        # 4. Spins or rotates fast (waist_ang_vel > 2.8 rad/s or torso_ang_vel > 2.8 rad/s)
+        # 5. Max steps reached
+        crouch_or_collapse = waist_y > 470.0
+        torso_ground = torso_y > (self.ground_y - 70.0)
+        head_ground = head_y > (self.ground_y - 60.0)
+        jumping = (waist_y < 210.0) | ((f_foot_y < 630.0) & (b_foot_y < 630.0))
+        spinning = (waist_ang_vel > 2.8) | (torso_ang_vel > 2.8)
         max_reached = self.step_count >= self.max_steps
 
-        return too_low | airborne | spinning | max_reached
+        return crouch_or_collapse | torso_ground | head_ground | jumping | spinning | max_reached
 
     def _get_obs(self, env_ids):
         cmds = torch.zeros((len(env_ids), 5), device=self.device, dtype=torch.float32)

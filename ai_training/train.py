@@ -1,5 +1,6 @@
 import os
 import sys
+import glob
 import time
 import argparse
 import warnings
@@ -14,7 +15,16 @@ import numpy as np
 warnings.filterwarnings("ignore")
 
 from ai_training.env import RagdollLevel1Env
-from ai_training.model import ActorCritic, export_to_onnx
+from ai_training.model import ActorCritic, export_to_onnx, load_from_onnx
+
+def find_latest_onnx(dir_path):
+    """Finds the most recently modified level1_*.onnx model file."""
+    pattern = os.path.join(dir_path, "level1_*.onnx")
+    files = glob.glob(pattern)
+    if not files:
+        return None
+    files.sort(key=lambda x: os.path.getmtime(x), reverse=True)
+    return files[0]
 
 class DistributedMultiGPUManager:
     """
@@ -22,7 +32,7 @@ class DistributedMultiGPUManager:
     all GPUs. Runs rollouts, forward passes, backward passes, and PPO mini-batches
     completely in parallel on each GPU with zero inter-GPU rollout transfer overhead.
     """
-    def __init__(self, num_envs=32768, devices=['cuda:0', 'cuda:1'], lr=3e-4):
+    def __init__(self, num_envs=32768, devices=['cuda:0', 'cuda:1'], lr=2e-4, resume_path=None):
         self.devices = [torch.device(d) for d in devices]
         self.num_gpus = len(self.devices)
         self.num_envs = num_envs
@@ -38,6 +48,12 @@ class DistributedMultiGPUManager:
         self.obs_dim = template_env.obs_dim
         self.act_dim = template_env.act_dim
         master_model = ActorCritic(obs_dim=self.obs_dim, act_dim=self.act_dim, hidden_dim=256)
+
+        if resume_path and os.path.isfile(resume_path):
+            print(f"Loading weights from prior checkpoint: {resume_path}")
+            load_from_onnx(master_model, resume_path)
+        else:
+            print("No prior checkpoint loaded. Initializing fresh model weights.")
 
         for idx, dev in enumerate(self.devices):
             gpu_envs = self.num_envs_per_gpu + (self.num_envs % self.num_gpus if idx == 0 else 0)
@@ -95,8 +111,12 @@ def parse_args():
                         help="Number of total parallel environments across GPUs (default: 32,768)")
     parser.add_argument("--gpus", type=str, default="all",
                         help="GPUs to use, e.g., 'all', '0', '1', or '0,1'")
-    parser.add_argument("--lr", type=float, default=3e-4,
-                        help="Learning rate")
+    parser.add_argument("--lr", type=float, default=2e-4,
+                        help="Learning rate (default: 2e-4)")
+    parser.add_argument("--resume", type=str, default="latest",
+                        help="Path to an ONNX file to resume from, or 'latest' to auto-detect newest (default: 'latest')")
+    parser.add_argument("--fresh", action="store_true",
+                        help="Force training from scratch without resuming from any prior checkpoint")
     args = parser.parse_args()
 
     if args.minutes_pos is not None:
@@ -148,6 +168,19 @@ def train():
 
     devices = get_target_devices(args.gpus)
 
+    # Determine checkpoint resume file
+    resume_path = None
+    if not args.fresh:
+        if args.resume.lower() in ['latest', 'auto', 'true']:
+            resume_path = find_latest_onnx(os.path.dirname(__file__))
+            if resume_path:
+                print(f"Auto-detected latest model checkpoint: {os.path.basename(resume_path)}")
+        elif args.resume.lower() != 'none':
+            if os.path.isfile(args.resume):
+                resume_path = args.resume
+            else:
+                print(f"Warning: Specified checkpoint '{args.resume}' not found. Starting fresh.")
+
     print("==================================================")
     print(f"Starting Level 1 Distributed Multi-GPU Training")
     print(f"Target Duration : {duration_minutes} minute(s) ({duration_seconds:.1f} seconds)")
@@ -157,10 +190,14 @@ def train():
             idx = int(dev_str.split(':')[1])
             print(f" -> GPU {idx}        : {torch.cuda.get_device_name(idx)}")
     print(f"Total Envs      : {args.envs:,}")
+    if resume_path:
+        print(f"Resume Model    : {os.path.basename(resume_path)}")
+    else:
+        print(f"Resume Model    : None (Fresh Start)")
     print("==================================================")
 
     # Initialize Distributed Multi-GPU Manager
-    manager = DistributedMultiGPUManager(num_envs=args.envs, devices=devices, lr=args.lr)
+    manager = DistributedMultiGPUManager(num_envs=args.envs, devices=devices, lr=args.lr, resume_path=resume_path)
 
     num_steps = 64 # Rollout steps per update
     ppo_epochs = 4

@@ -83,3 +83,20 @@ def export_to_onnx(actor_critic_model, output_file_path):
         }
     )
     print(f"ONNX model successfully exported to: {output_file_path}")
+
+def load_from_onnx(actor_critic_model, onnx_filepath):
+    """Loads matching actor and backbone weights from an existing exported ONNX file."""
+    import onnx
+    from onnx import numpy_helper
+    onnx_model = onnx.load(onnx_filepath)
+    state_dict = actor_critic_model.state_dict()
+    loaded_keys = []
+    for init in onnx_model.graph.initializer:
+        if init.name in state_dict:
+            arr = numpy_helper.to_array(init).copy()
+            state_dict[init.name].copy_(torch.from_numpy(arr))
+            loaded_keys.append(init.name)
+    actor_critic_model.load_state_dict(state_dict)
+    print(f"Successfully loaded {len(loaded_keys)} weight tensors from ONNX file: {onnx_filepath}")
+    return loaded_keys
+
