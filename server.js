@@ -3,6 +3,7 @@ const Matter = require('matter-js');
 const polyDecomp = require('poly-decomp');
 const fs = require('fs');
 const path = require('path');
+const ort = require('onnxruntime-node');
 
 Matter.Common.setDecomp(polyDecomp);
 
@@ -14,6 +15,91 @@ function normalizeAngle(angle) {
 	if (a > Math.PI) a -= 2 * Math.PI;
 	if (a < -Math.PI) a += 2 * Math.PI;
 	return a;
+}
+
+const low_level_joints = [
+	{ parent: 'waist', child: 'torso', max_torque: 1500.0 },
+	{ parent: 'torso', child: 'head', max_torque: 800.0 },
+	{ parent: 'torso', child: 'front_upperarm', max_torque: 1000.0 },
+	{ parent: 'front_upperarm', child: 'front_forearm', max_torque: 800.0 },
+	{ parent: 'torso', child: 'back_upperarm', max_torque: 1000.0 },
+	{ parent: 'back_upperarm', child: 'back_forearm', max_torque: 800.0 },
+	{ parent: 'waist', child: 'front_upperleg', max_torque: 1800.0 },
+	{ parent: 'front_upperleg', child: 'front_lowerleg', max_torque: 1500.0 },
+	{ parent: 'waist', child: 'back_upperleg', max_torque: 1800.0 },
+	{ parent: 'back_upperleg', child: 'back_lowerleg', max_torque: 1500.0 }
+];
+
+const low_level_other_bodies = ['torso', 'head', 'front_upperarm', 'front_forearm', 'back_upperarm', 'back_forearm', 'front_upperleg', 'front_lowerleg', 'back_upperleg', 'back_lowerleg'];
+
+let nn_session = null;
+const model_path = path.join(__dirname, 'ai_training/level1_20261227_233955_5m.onnx');
+ort.InferenceSession.create(model_path)
+	.then(session => {
+		nn_session = session;
+		console.log('Low-level NN ONNX session loaded successfully.');
+	})
+	.catch(err => console.error('Failed to load ONNX model:', err));
+
+const latest_actions = new Float32Array(10);
+let is_inferring = false;
+async function updateNN(sim) {
+	if (!nn_session || is_inferring) return;
+	is_inferring = true;
+	try {
+		const obs = computeObservation(sim);
+		if (obs) {
+			const tensor = new ort.Tensor('float32', obs, [1, 41]);
+			const results = await nn_session.run({ obs: tensor });
+			const action_data = results.action.data;
+			for (let i = 0; i < 10; i++) latest_actions[i] = action_data[i];
+		}
+	} catch (err) {
+		console.error('NN Inference error:', err);
+	} finally {
+		is_inferring = false;
+	}
+}
+
+function computeObservation(sim, cmds = [0, 0, 0, 0, 0]) {
+	const ground_y = 680.0;
+	const waist = sim.fighter_bodies.waist;
+	if (!waist) return null;
+
+	const obs = new Float32Array(41);
+	let idx = 0;
+
+	for (let i = 0; i < 5; i++) obs[idx++] = cmds[i] || 0.0;
+
+	obs[idx++] = (ground_y - waist.position.y) / 430.0;
+
+	obs[idx++] = Math.sin(waist.angle);
+	obs[idx++] = Math.cos(waist.angle);
+
+	obs[idx++] = waist.velocity.x / 100.0;
+	obs[idx++] = waist.velocity.y / 100.0;
+
+	obs[idx++] = waist.angularVelocity / 10.0;
+
+	for (const j of low_level_joints) {
+		const pb = sim.fighter_bodies[j.parent];
+		const cb = sim.fighter_bodies[j.child];
+		const diff = cb.angle - pb.angle;
+		obs[idx++] = Math.atan2(Math.sin(diff), Math.cos(diff));
+	}
+
+	for (const j of low_level_joints) {
+		const pb = sim.fighter_bodies[j.parent];
+		const cb = sim.fighter_bodies[j.child];
+		obs[idx++] = (cb.angularVelocity - pb.angularVelocity) / 10.0;
+	}
+
+	for (const bname of low_level_other_bodies) {
+		const b = sim.fighter_bodies[bname];
+		obs[idx++] = (ground_y - b.position.y) / 430.0;
+	}
+
+	return obs;
 }
 
 const joint_limits = [
@@ -32,7 +118,7 @@ const joint_limits = [
 function createSimulation() {
 	const engine = Matter.Engine.create();
 
-	const floor_body = Matter.Bodies.rectangle(600, 700, 1200, 40, {
+	const floor_body = Matter.Bodies.rectangle(600, 780, 2000, 200, {
 		isStatic: true,
 		label: 'floor'
 	});
@@ -109,6 +195,17 @@ function createSimulation() {
 	}
 
 	Matter.Events.on(engine, 'beforeUpdate', () => {
+		updateNN({ fighter_bodies: fighter_bodies });
+
+		for (let i = 0; i < low_level_joints.length; i++) {
+			const j = low_level_joints[i];
+			const torque = (latest_actions[i] * j.max_torque) / 5000.0;
+			const parent_b = fighter_bodies[j.parent];
+			const child_b = fighter_bodies[j.child];
+			if (parent_b) parent_b.torque += torque;
+			if (child_b) child_b.torque -= torque;
+		}
+
 		for (const limit of joint_limits) {
 			const parent_b = fighter_bodies[limit.parent];
 			const child_b = fighter_bodies[limit.child];

@@ -62,7 +62,8 @@ This is the raw normalized intent, identical whether the player uses ZSQD or the
 
 ### Training
 
-A PC with two 5060 Ti (16 Go) GPUs will be dedicated to **training** the model using a node worker that connects to the main server through **sockets** and waits for instructions. When an admin applies changes to some animation and presses "train model", the new data is sent to the worker. When the training is done, the worker sends the new training **result file**.
+A PC with two 5060 Ti (16 Go) GPUs will be dedicated to **training** the models. A python script for each training level will output an **ONNX** file.
+Each training level's result will be saved so that when admin needs to train again for a new animation, we won't need to train for levels 1 and 2 again.
 
 Here are the different training levels :
 
@@ -80,10 +81,5 @@ Now that the model is capable of standing and walking, we can start from a guard
 
 ---
 
-Each training level's result will be saved so that when admin needs to train again for a new animation, we won't need to train for levels 1 and 2 again.
-
 > [!WARNING]
 > Level 2 and 3 cannot solely learn from a standing position as it could cause the model to forget level 1 (being able to stand). To prevent this, the starting position will be completely random 20% of the time.
-
-> [!NOTE]
-> Level 1 and 2 will be trained using dedicated scripts instead of automated socket requests to a server on the training machine.
