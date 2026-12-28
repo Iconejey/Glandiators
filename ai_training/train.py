@@ -218,7 +218,8 @@ def train():
     while True:
         elapsed = time.time() - start_time
         if elapsed >= duration_seconds:
-            print(f"\nTraining duration of {duration_minutes} minute(s) reached ({elapsed:.2f}s). Stopping.")
+            elapsed_m = elapsed / 60.0
+            print(f"\nTraining duration of {duration_minutes:g} minute(s) reached ({elapsed_m:.1f}m). Stopping.")
             break
 
         iteration += 1
@@ -351,12 +352,15 @@ def train():
         mean_pg_loss = float(np.mean(pg_losses))
         mean_v_loss = float(np.mean(v_losses))
 
-        print(f"Iter {iteration:03d} | Elapsed: {elapsed:5.1f}s / {duration_seconds:5.1f}s | "
+        elapsed_m = elapsed / 60.0
+        duration_m = duration_seconds / 60.0
+        print(f"Iter {iteration:03d} | Elapsed: {elapsed_m:5.1f}m / {duration_m:5.1f}m | "
               f"FPS: {fps:,.0f} | Rew: {mean_reward:6.2f} | Policy Loss: {mean_pg_loss:7.4f} | Val Loss: {mean_v_loss:7.4f}")
 
     total_elapsed = time.time() - start_time
+    total_m = total_elapsed / 60.0
     print("==================================================")
-    print(f"Training Complete! Total Time: {total_elapsed:.2f}s | Total Timesteps: {total_timesteps:,}")
+    print(f"Training Complete! Total Time: {total_m:.1f}m ({total_elapsed:.1f}s) | Total Timesteps: {total_timesteps:,}")
 
     # Format output ONNX filename with level1, date, time, duration
     now = datetime.now()

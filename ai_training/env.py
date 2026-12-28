@@ -3,8 +3,8 @@ import torch
 class RagdollLevel1Env:
     """
     High-Performance GPU-Vectorized 2D Physics Environment for Level 1 (Standing).
-    Enforces upright stance, foot ground contact, fight position posture for arms,
-    and strict penalties to eliminate spinning and flying exploits.
+    Accurately mirrors Matter.js dynamics, joint constraints, anchor kinematics,
+    and observation scaling matching the Glandiators backend.
     """
     def __init__(self, num_envs=4096, device='cuda'):
         self.num_envs = num_envs
@@ -20,20 +20,21 @@ class RagdollLevel1Env:
             'back_upperleg', 'back_lowerleg'
         ]
 
+        # Exact Matter.js polygon masses and inertias (density = 0.001)
         masses = torch.tensor([
-            1.2, 1.5, 0.8,
-            0.5, 0.4,
-            0.5, 0.4,
-            0.7, 0.5,
-            0.7, 0.5
+            0.985, 1.685, 0.493,
+            0.462, 0.262,
+            0.462, 0.262,
+            0.689, 0.501,
+            0.689, 0.501
         ], device=self.device, dtype=torch.float32)
-        
+
         inertia = torch.tensor([
-            1.2 * 150, 1.5 * 250, 0.8 * 120,
-            0.5 * 100, 0.4 * 80,
-            0.5 * 100, 0.4 * 80,
-            0.7 * 150, 0.5 * 120,
-            0.7 * 150, 0.5 * 120
+            312.3, 948.7, 79.5,
+            136.3, 50.5,
+            136.3, 50.5,
+            265.2, 202.2,
+            265.2, 202.2
         ], device=self.device, dtype=torch.float32)
 
         self.mass = masses.unsqueeze(0) # (1, 11)
@@ -41,12 +42,22 @@ class RagdollLevel1Env:
         self.inertia = inertia.unsqueeze(0) # (1, 11)
         self.inv_inertia = (1.0 / inertia).unsqueeze(0) # (1, 11)
 
+        # Distance from body centroid to lowest vertex
+        self.body_bottom_offsets = torch.tensor([
+            18.5, 26.0, 14.8,
+            23.8, 19.6,
+            23.8, 19.6,
+            26.8, 23.0,
+            26.8, 22.9
+        ], device=self.device, dtype=torch.float32).unsqueeze(0)
+
+        # Rest offsets relative to waist center (x: 600, y: 588.5)
         self.rest_offsets = torch.tensor([
             [0.0, 0.0],
-            [-0.35, -32.615],
-            [-0.30, -70.49],
-            [19.19, -30.98],
-            [18.65, -0.75],
+            [-0.353, -32.615],
+            [-0.302, -70.491],
+            [19.189, -30.978],
+            [18.648, -0.751],
             [-20.12, -31.435],
             [-20.48, -1.206],
             [10.29, 27.18],
@@ -55,6 +66,7 @@ class RagdollLevel1Env:
             [-13.15, 68.435]
         ], device=self.device, dtype=torch.float32)
 
+        # Joint connectivity: [parent_idx, child_idx]
         self.joints = torch.tensor([
             [0, 1], [1, 2], [1, 3], [3, 4], [1, 5],
             [5, 6], [0, 7], [7, 8], [0, 9], [9, 10]
@@ -63,11 +75,21 @@ class RagdollLevel1Env:
         self.parent_indices = self.joints[:, 0]
         self.child_indices = self.joints[:, 1]
 
+        # Exact joint limits from server.js
         self.joint_limits = torch.tensor([
-            [-0.5, 0.5], [-0.6, 0.6], [-2.8, 2.8], [-2.6, 0.0], [-2.8, 2.8],
-            [-2.6, 0.0], [-1.8, 1.8], [0.0, 2.6], [-1.8, 1.8], [0.0, 2.6]
+            [-0.5, 0.5],   # 0: spine
+            [-0.6, 0.6],   # 1: neck
+            [-2.8, 2.8],   # 2: front_shoulder
+            [-2.6, 0.0],   # 3: front_elbow
+            [-2.8, 2.8],   # 4: back_shoulder
+            [-2.6, 0.0],   # 5: back_elbow
+            [-1.8, 1.8],   # 6: front_hip
+            [0.0, 2.6],    # 7: front_knee
+            [-1.8, 1.8],   # 8: back_hip
+            [0.0, 2.6]     # 9: back_knee
         ], device=self.device, dtype=torch.float32)
 
+        # Local joint anchors on parent and child bodies
         self.joint_anchors_parent = torch.tensor([
             [-0.302, -10.526], [0.051, -32.067], [19.772, -13.258], [-0.197, 18.419], [-19.567, -13.716],
             [-0.159, 18.419], [11.42, 10.67], [-0.482, 21.214], [-10.58, 10.67], [-0.749, 21.206]
@@ -78,28 +100,35 @@ class RagdollLevel1Env:
             [0.2, -11.81], [1.133, -16.511], [0.142, -20.07], [1.341, -16.496], [0.479, -20.063]
         ], device=self.device, dtype=torch.float32)
 
+        # Exact max torques from server.js
         self.max_torques = torch.tensor([
-            800.0, 500.0, 500.0, 400.0, 500.0,
-            400.0, 1000.0, 800.0, 1000.0, 800.0
+            1500.0, 800.0, 1000.0, 800.0, 1000.0,
+            800.0, 1800.0, 1500.0, 1800.0, 1500.0
         ], device=self.device, dtype=torch.float32)
 
-        self.gravity = 980.0
+        # Physics simulation constants
+        self.gravity = 1000.0 # px/s^2 (Matter.js 0.001 * (1000/60)^2 * 60^2)
         self.dt = 1.0 / 60.0
         self.sub_steps = 6
         self.dt_sub = self.dt / self.sub_steps
         self.ground_y = 680.0
-        self.ground_stiffness = 20000.0
-        self.ground_damping = 200.0
-        self.ground_friction = 0.8
-        self.linear_damping = 0.01
-        self.angular_damping = 0.02
+        self.ground_stiffness = 30000.0
+        self.ground_damping = 300.0
+        self.ground_friction = 0.9
+        self.air_damping = 0.6 # 1 - (1-0.01)^60
 
+        # State tensors
         self.pos = torch.zeros((num_envs, self.num_bodies, 2), device=self.device, dtype=torch.float32)
         self.vel = torch.zeros((num_envs, self.num_bodies, 2), device=self.device, dtype=torch.float32)
         self.angle = torch.zeros((num_envs, self.num_bodies), device=self.device, dtype=torch.float32)
         self.ang_vel = torch.zeros((num_envs, self.num_bodies), device=self.device, dtype=torch.float32)
+        
+        # Tracking per 60Hz frame displacement for observations
+        self.step_vel = torch.zeros((num_envs, self.num_bodies, 2), device=self.device, dtype=torch.float32)
+        self.step_ang_vel = torch.zeros((num_envs, self.num_bodies), device=self.device, dtype=torch.float32)
         self.prev_actions = torch.zeros((num_envs, 10), device=self.device, dtype=torch.float32)
         self.step_count = torch.zeros(num_envs, device=self.device, dtype=torch.long)
+        self.has_landed = torch.ones(num_envs, device=self.device, dtype=torch.bool)
         self.max_steps = 500
 
         self.obs_dim = 41
@@ -115,45 +144,92 @@ class RagdollLevel1Env:
         if n == 0:
             return self._get_obs(env_ids)
 
-        waist_x = 600.0 + torch.randn(n, device=self.device) * 20.0
-        # Spawn near standing height (240..290) so it learns upright balance directly
-        waist_y = 240.0 + torch.rand(n, device=self.device) * 50.0
-        waist_pos = torch.stack([waist_x, waist_y], dim=1)
+        # 80% spawn standing directly on ground to master balance and stillness
+        # 20% spawn dropped from air (waist_y = 250..500) to master landing without spinning
+        is_air_drop = torch.rand(n, device=self.device) < 0.20
 
-        rand_angles = (torch.rand((n, self.num_bodies), device=self.device) - 0.5) * 0.2
-        
-        self.angle[env_ids] = rand_angles
-        self.vel[env_ids] = torch.randn((n, self.num_bodies, 2), device=self.device) * 2.0
-        self.ang_vel[env_ids] = torch.randn((n, self.num_bodies), device=self.device) * 0.05
+        waist_x = 600.0 + torch.randn(n, device=self.device) * 10.0
+        waist_y = torch.zeros(n, device=self.device, dtype=torch.float32)
+
+        ground_mask = ~is_air_drop
+        if ground_mask.any():
+            waist_y[ground_mask] = 588.5 + torch.randn(ground_mask.sum(), device=self.device) * 2.0
+        if is_air_drop.any():
+            waist_y[is_air_drop] = torch.empty(is_air_drop.sum(), device=self.device).uniform_(250.0, 500.0)
+
+        self.pos[env_ids, 0, 0] = waist_x
+        self.pos[env_ids, 0, 1] = waist_y
+
+        # Pelvis upright with tiny perturbation
+        waist_angle = torch.randn(n, device=self.device) * 0.03
+        self.angle[env_ids, 0] = waist_angle
+
+        # Target standing pose with arms in fight stance
+        rel_angles = torch.zeros((n, 10), device=self.device, dtype=torch.float32)
+        rel_angles[:, 0] = 0.08  # spine: torso slightly forward
+        rel_angles[:, 1] = -0.05 # neck: head upright
+        rel_angles[:, 2] = 0.45  # front_shoulder: forward
+        rel_angles[:, 3] = -1.25 # front_elbow: bent
+        rel_angles[:, 4] = 0.45  # back_shoulder: forward
+        rel_angles[:, 5] = -1.25 # back_elbow: bent
+        rel_angles[:, 6] = 0.00  # front_hip
+        rel_angles[:, 7] = 0.00  # front_knee
+        rel_angles[:, 8] = 0.00  # back_hip
+        rel_angles[:, 9] = 0.00  # back_knee
+        rel_angles += torch.randn((n, 10), device=self.device) * 0.02
+
+        # Analytical Forward Kinematics placement: 0.000 anchor error on spawn
+        p_ids = self.parent_indices
+        c_ids = self.child_indices
+        for k in range(10):
+            p = p_ids[k]
+            c = c_ids[k]
+            self.angle[env_ids, c] = self.angle[env_ids, p] + rel_angles[:, k]
+            cos_p = torch.cos(self.angle[env_ids, p])
+            sin_p = torch.sin(self.angle[env_ids, p])
+            cos_c = torch.cos(self.angle[env_ids, c])
+            sin_c = torch.sin(self.angle[env_ids, c])
+
+            wap_x = self.pos[env_ids, p, 0] + cos_p * self.joint_anchors_parent[k, 0] - sin_p * self.joint_anchors_parent[k, 1]
+            wap_y = self.pos[env_ids, p, 1] + sin_p * self.joint_anchors_parent[k, 0] + cos_p * self.joint_anchors_parent[k, 1]
+
+            self.pos[env_ids, c, 0] = wap_x - (cos_c * self.joint_anchors_child[k, 0] - sin_c * self.joint_anchors_child[k, 1])
+            self.pos[env_ids, c, 1] = wap_y - (sin_c * self.joint_anchors_child[k, 0] + cos_c * self.joint_anchors_child[k, 1])
+
+        self.vel[env_ids] = torch.randn((n, self.num_bodies, 2), device=self.device) * 0.5
+        self.ang_vel[env_ids] = torch.randn((n, self.num_bodies), device=self.device) * 0.02
+        self.step_vel[env_ids] = 0.0
+        self.step_ang_vel[env_ids] = 0.0
         self.prev_actions[env_ids] = 0.0
         self.step_count[env_ids] = 0
-
-        for i in range(self.num_bodies):
-            offset = self.rest_offsets[i].unsqueeze(0)
-            self.pos[env_ids, i] = waist_pos + offset
+        self.has_landed[env_ids] = ~is_air_drop
 
         return self._get_obs(env_ids)
 
     def step(self, actions):
         actions = torch.clamp(actions, -1.0, 1.0)
-        torques = actions * self.max_torques.unsqueeze(0) # (num_envs, 10)
         dt_s = self.dt_sub
-
         p_ids = self.parent_indices
         c_ids = self.child_indices
-
         p_expand = p_ids.unsqueeze(0).expand(self.num_envs, -1)
         c_expand = c_ids.unsqueeze(0).expand(self.num_envs, -1)
 
-        for _ in range(self.sub_steps):
-            # 1. Gravity & Damping
-            self.vel[:, :, 1] += self.gravity * dt_s
-            self.vel *= (1.0 - self.linear_damping * dt_s)
-            self.ang_vel *= (1.0 - self.angular_damping * dt_s)
+        # Exact Matter.js torque acceleration: (action * max_torque / 5000) * (1000/60)^2
+        # Divided across sub_steps
+        torque_per_sub = (actions * self.max_torques.unsqueeze(0) / 5000.0) * (277.7778 / self.sub_steps)
 
-            # 2. Torques (fully vectorized over 10 joints)
-            self.ang_vel.scatter_add_(1, p_expand, torques * self.inv_inertia[:, p_ids] * dt_s)
-            self.ang_vel.scatter_add_(1, c_expand, -torques * self.inv_inertia[:, c_ids] * dt_s)
+        pos_start = self.pos.clone()
+        angle_start = self.angle.clone()
+
+        for _ in range(self.sub_steps):
+            # 1. Gravity & Air Damping
+            self.vel[:, :, 1] += self.gravity * dt_s
+            self.vel *= (1.0 - self.air_damping * dt_s)
+            self.ang_vel *= (1.0 - self.air_damping * dt_s)
+
+            # 2. Torques applied to parent & child
+            self.ang_vel.scatter_add_(1, p_expand, torque_per_sub * self.inv_inertia[:, p_ids])
+            self.ang_vel.scatter_add_(1, c_expand, -torque_per_sub * self.inv_inertia[:, c_ids])
 
             # 3. Vectorized Joint Constraint Solve
             p_pos = self.pos[:, p_ids]
@@ -189,9 +265,9 @@ class RagdollLevel1Env:
             rel_vx = vc_x - vp_x
             rel_vy = vc_y - vp_y
 
-            k_p, k_d = 400.0, 20.0
-            imp_x = torch.clamp((k_p * err_x + k_d * rel_vx) * dt_s, -100.0, 100.0)
-            imp_y = torch.clamp((k_p * err_y + k_d * rel_vy) * dt_s, -100.0, 100.0)
+            k_p, k_d = 450.0, 25.0
+            imp_x = torch.clamp((k_p * err_x + k_d * rel_vx) * dt_s, -150.0, 150.0)
+            imp_y = torch.clamp((k_p * err_y + k_d * rel_vy) * dt_s, -150.0, 150.0)
 
             vx = self.vel[:, :, 0]
             vy = self.vel[:, :, 1]
@@ -200,89 +276,99 @@ class RagdollLevel1Env:
             vx.scatter_add_(1, c_expand, -imp_x * self.inv_mass[:, c_ids])
             vy.scatter_add_(1, c_expand, -imp_y * self.inv_mass[:, c_ids])
 
-            # 4. Vectorized Joint Angle Limits
-            rel_angles = c_ang - p_ang
-            rel_angles = torch.atan2(torch.sin(rel_angles), torch.cos(rel_angles))
+            # Direct position relaxation to eliminate constraint drift
+            self.pos[:, c_ids, 0] -= err_x * 0.35
+            self.pos[:, c_ids, 1] -= err_y * 0.35
+            self.pos[:, p_ids, 0] += err_x * 0.35
+            self.pos[:, p_ids, 1] += err_y * 0.35
 
+            # 4. Exact Matter.js Joint Limits Projection
+            rel_angles = torch.atan2(torch.sin(c_ang - p_ang), torch.cos(c_ang - p_ang))
             min_a = self.joint_limits[:, 0].unsqueeze(0)
             max_a = self.joint_limits[:, 1].unsqueeze(0)
+            low_viol = rel_angles < min_a
+            high_viol = rel_angles > max_a
 
-            low_diff = torch.clamp(min_a - rel_angles, min=0.0)
-            high_diff = torch.clamp(rel_angles - max_a, min=0.0)
+            for k in range(10):
+                c = c_ids[k]
+                p = p_ids[k]
+                self.angle[:, c] = torch.where(low_viol[:, k], self.angle[:, p] + min_a[0, k], self.angle[:, c])
+                self.angle[:, c] = torch.where(high_viol[:, k], self.angle[:, p] + max_a[0, k], self.angle[:, c])
+                self.ang_vel[:, c] = torch.where(low_viol[:, k] & (self.ang_vel[:, c] < self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
+                self.ang_vel[:, c] = torch.where(high_viol[:, k] & (self.ang_vel[:, c] > self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
 
-            torque_corr = torch.clamp((low_diff - high_diff) * 10.0, -20.0, 20.0)
-            self.ang_vel.scatter_add_(1, c_expand, torque_corr)
-            self.ang_vel.scatter_add_(1, p_expand, -torque_corr)
-
-            # 5. Vectorized Ground Contact Resolution
-            penetration = self.pos[:, :, 1] - self.ground_y
+            # 5. Exact Ground Contact with Body Bottom Offsets
+            body_bottom_y = self.pos[:, :, 1] + self.body_bottom_offsets
+            penetration = body_bottom_y - self.ground_y
             in_ground = penetration > 0.0
             depth = torch.clamp(penetration, min=0.0)
 
-            n_force = torch.clamp(self.ground_stiffness * depth - self.ground_damping * self.vel[:, :, 1], min=0.0, max=50000.0)
+            n_force = torch.clamp(self.ground_stiffness * depth - self.ground_damping * self.vel[:, :, 1], min=0.0, max=60000.0)
             self.vel[:, :, 1] -= (n_force * self.inv_mass) * dt_s * in_ground.float()
-            self.vel[:, :, 0] *= (1.0 - (self.ground_friction * dt_s * 10.0) * in_ground.float())
+            self.pos[:, :, 1] -= depth * 0.6 * in_ground.float()
+            friction_factor = min(self.ground_friction * 15.0 * dt_s, 1.0)
+            self.vel[:, :, 0] *= (1.0 - friction_factor * in_ground.float())
 
-            # Clamp velocities for numerical stability
+            # Numerical velocity clamping
             self.vel = torch.clamp(self.vel, -1500.0, 1500.0)
-            self.ang_vel = torch.clamp(self.ang_vel, -50.0, 50.0)
+            self.ang_vel = torch.clamp(self.ang_vel, -40.0, 40.0)
 
-            # 6. Integrate positions & angles
+            # 6. Integration
             self.pos += self.vel * dt_s
             self.angle += self.ang_vel * dt_s
 
+        # Per-frame displacements matching Matter.js velocity scale
+        self.step_vel = self.pos - pos_start
+        self.step_ang_vel = self.angle - angle_start
         self.step_count += 1
-        
-        # Action rate / smoothness penalty to eliminate sudden twitching and violent flailing
+
+        # Track landing for airborne envs
+        f_foot_y = self.pos[:, 8, 1]
+        b_foot_y = self.pos[:, 10, 1]
+        grounded_now = (f_foot_y >= 650.0) | (b_foot_y >= 650.0)
+        self.has_landed = self.has_landed | grounded_now
+
         action_diff = actions - self.prev_actions
-        smoothness_penalty = torch.mean(action_diff ** 2, dim=1) * 0.4
+        smoothness_penalty = torch.mean(action_diff ** 2, dim=1) * 0.6
         self.prev_actions = actions.clone()
 
         reward = self._compute_reward(actions, smoothness_penalty)
         dones = self._compute_dones()
-        obs = self._get_obs(torch.arange(self.num_envs, device=self.device))
 
         if dones.any():
             done_ids = torch.nonzero(dones, as_tuple=False).squeeze(-1)
             self.reset(done_ids)
 
+        # Fresh observation computed AFTER reset so next policy step receives valid state
+        obs = self._get_obs(torch.arange(self.num_envs, device=self.device))
         return obs, reward, dones
 
     def _compute_reward(self, actions, smoothness_penalty):
         waist_y = self.pos[:, 0, 1]
         torso_y = self.pos[:, 1, 1]
         head_y = self.pos[:, 2, 1]
-        
+
         waist_angle = torch.atan2(torch.sin(self.angle[:, 0]), torch.cos(self.angle[:, 0]))
         torso_angle = torch.atan2(torch.sin(self.angle[:, 1]), torch.cos(self.angle[:, 1]))
+        head_angle = torch.atan2(torch.sin(self.angle[:, 2]), torch.cos(self.angle[:, 2]))
 
-        # Ground level & foot positions (front lower leg body 8, back lower leg body 10)
         f_foot_y = self.pos[:, 8, 1]
         b_foot_y = self.pos[:, 10, 1]
 
-        # 1. Feet Ground Contact Factor: strictly requires feet planted at y=650..665
-        f_foot_dist = torch.abs(f_foot_y - 655.0)
-        b_foot_dist = torch.abs(b_foot_y - 655.0)
-        foot_contact_ratio = torch.clamp(1.0 - (f_foot_dist + b_foot_dist) / 120.0, min=0.0, max=1.0)
+        # 1. Foot ground contact: feet resting at y ≈ 657
+        f_foot_dist = torch.abs(f_foot_y - 657.0)
+        b_foot_dist = torch.abs(b_foot_y - 657.0)
+        foot_contact_reward = torch.exp(- ((f_foot_dist + b_foot_dist) / 20.0) ** 2) * 3.0
 
-        # 2. Height Reward: Waist at standing height ~250.
-        # Height reward is strictly multiplied by foot contact: jumping in mid-air yields ZERO height reward!
-        height_above_ground = self.ground_y - waist_y
-        target_height = 430.0 # 680 - 250
-        base_height_reward = torch.exp(-((height_above_ground - target_height) / 70.0) ** 2) * 6.0
-        height_reward = base_height_reward * foot_contact_ratio
+        # 2. Standing height: waist at y ≈ 588.5
+        height_reward = torch.exp(- ((waist_y - 588.5) / 20.0) ** 2) * 3.0
 
-        # 3. Anti-Jumping Penalties: penalize upward waist velocity and airborne feet
-        is_airborne = (f_foot_y < 645.0) & (b_foot_y < 645.0)
-        airborne_penalty = is_airborne.float() * 4.0
-        upward_waist_vel = torch.clamp(-self.vel[:, 0, 1], min=0.0) / 100.0
-        upward_penalty = (upward_waist_vel ** 2) * 2.0
+        # 3. Posture: pelvis upright (0.0), torso slightly forward (+0.10), head upright (0.0)
+        pelvis_upright_reward = torch.exp(- (waist_angle / 0.20) ** 2) * 2.0
+        torso_upright_reward = torch.exp(- ((torso_angle - 0.10) / 0.20) ** 2) * 2.0
+        head_upright_reward = torch.exp(- (head_angle / 0.25) ** 2) * 1.0
 
-        # 4. Pelvis & Torso Upright Alignment: Pelvis upright (waist angle ~ 0.0), Torso slightly forward (~ 0.1 rad)
-        pelvis_upright_reward = torch.exp(- (waist_angle / 0.25) ** 2) * 2.5
-        torso_upright_reward = torch.exp(- ((torso_angle - 0.1) / 0.25) ** 2) * 2.5
-
-        # 5. Fight Position Arms Posture:
+        # 4. Fight position arms: shoulders forward (~0.45), elbows bent (~ -1.25)
         p_ang = self.angle[:, self.parent_indices]
         c_ang = self.angle[:, self.child_indices]
         rel_angles = torch.atan2(torch.sin(c_ang - p_ang), torch.cos(c_ang - p_ang))
@@ -293,43 +379,40 @@ class RagdollLevel1Env:
         b_elbow_rel    = rel_angles[:, 5] # back_elbow
 
         arm_fight_posture = (
-            torch.exp(- ((f_shoulder_rel - 0.5) / 0.4) ** 2) +
-            torch.exp(- ((b_shoulder_rel - 0.5) / 0.4) ** 2) +
-            torch.exp(- ((f_elbow_rel + 1.2) / 0.4) ** 2) +
-            torch.exp(- ((b_elbow_rel + 1.2) / 0.4) ** 2)
+            torch.exp(- ((f_shoulder_rel - 0.45) / 0.35) ** 2) +
+            torch.exp(- ((b_shoulder_rel - 0.45) / 0.35) ** 2) +
+            torch.exp(- ((f_elbow_rel + 1.25) / 0.35) ** 2) +
+            torch.exp(- ((b_elbow_rel + 1.25) / 0.35) ** 2)
         ) * 0.75
 
-        # 6. Anti-Spinning Penalty (High penalty on angular velocity across all body parts)
-        spin_penalty = torch.sum(self.ang_vel ** 2, dim=1) * 0.15
+        # 5. Stillness reward: reward near-zero linear speed
+        waist_speed = torch.norm(self.step_vel[:, 0], dim=1)
+        stillness_reward = torch.exp(- (waist_speed / 1.5) ** 2) * 2.5
 
-        # 7. Stillness Reward & Velocity Penalty: reward standing still without swaying or drifting
-        waist_speed = torch.norm(self.vel[:, 0], dim=1)
-        stillness_reward = torch.exp(- (waist_speed / 25.0) ** 2) * 2.0
-        drift_penalty = (torch.abs(self.vel[:, 0, 0]) / 50.0) ** 2 * 0.5
+        # 6. Strict anti-spinning penalty (penalize ALL rotation across all 11 bodies)
+        spin_penalty = torch.sum(self.step_ang_vel ** 2, dim=1) * 15.0
 
-        # 8. Upper Body Ground Contact Penalty (Torso, Head, Knees, Arms touching or near floor)
-        non_foot_y = self.pos[:, [0, 1, 2, 3, 4, 5, 6, 7, 9], 1]
-        non_foot_touch = torch.clamp((non_foot_y - (self.ground_y - 45.0)) / 25.0, min=0.0)
-        upper_body_penalty = torch.sum(non_foot_touch, dim=1) * 4.0
+        # 7. Strict anti-jumping penalty (penalize upward waist displacement)
+        upward_waist_vel = torch.clamp(-self.step_vel[:, 0, 1], min=0.0)
+        jump_penalty = (upward_waist_vel ** 2) * 1.0
 
-        # 9. Energy / Torque Penalty (Encourage gentle, low-torque balance adjustments)
+        # 8. Torque / energy penalty
         torque_penalty = torch.mean(actions ** 2, dim=1) * 0.20
 
-        # 10. Alive Reward
-        alive_reward = 1.0
+        # 9. Alive reward
+        alive_reward = 2.0
 
         total_reward = (
+            alive_reward +
             height_reward +
-            stillness_reward +
+            foot_contact_reward +
             pelvis_upright_reward +
             torso_upright_reward +
+            head_upright_reward +
             arm_fight_posture +
-            alive_reward -
+            stillness_reward -
             spin_penalty -
-            airborne_penalty -
-            upward_penalty -
-            drift_penalty -
-            upper_body_penalty -
+            jump_penalty -
             smoothness_penalty -
             torque_penalty
         )
@@ -340,29 +423,33 @@ class RagdollLevel1Env:
         waist_y = self.pos[:, 0, 1]
         torso_y = self.pos[:, 1, 1]
         head_y = self.pos[:, 2, 1]
-        waist_ang_vel = torch.abs(self.ang_vel[:, 0])
-        torso_ang_vel = torch.abs(self.ang_vel[:, 1])
+
+        waist_ang = torch.atan2(torch.sin(self.angle[:, 0]), torch.cos(self.angle[:, 0]))
+        torso_ang = torch.atan2(torch.sin(self.angle[:, 1]), torch.cos(self.angle[:, 1]))
 
         f_foot_y = self.pos[:, 8, 1]
         b_foot_y = self.pos[:, 10, 1]
 
-        # Terminate if ragdoll:
-        # 1. Collapses or sits (waist_y > 470)
-        # 2. Upper body hits ground (torso_y > 610 or head_y > 620)
-        # 3. Jumps into the air (waist_y < 210, or both feet high off the floor f_foot_y < 630 & b_foot_y < 630)
-        # 4. Spins or rotates fast (waist_ang_vel > 2.8 rad/s or torso_ang_vel > 2.8 rad/s)
-        # 5. Max steps reached
-        crouch_or_collapse = waist_y > 470.0
-        torso_ground = torso_y > (self.ground_y - 70.0)
-        head_ground = head_y > (self.ground_y - 60.0)
-        jumping = (waist_y < 210.0) | ((f_foot_y < 630.0) & (b_foot_y < 630.0))
-        spinning = (waist_ang_vel > 2.8) | (torso_ang_vel > 2.8)
+        # 1. Fall or collapse onto ground (standing waist is 588.5, ground is 680)
+        collapse = (waist_y > 635.0) | (torso_y > 645.0) | (head_y > 630.0)
+
+        # 2. Extreme tilt / tipping over (> 48 degrees)
+        tilt = (torch.abs(waist_ang) > 0.85) | (torch.abs(torso_ang) > 0.85)
+
+        # 3. Jumping off the ground (only active once landed or if spawned on floor)
+        jumping = self.has_landed & (waist_y < 540.0) & (f_foot_y < 645.0) & (b_foot_y < 645.0)
+
+        # 4. Violent spinning (> 0.3 rad/frame ≈ 18 rad/s)
+        spinning = (torch.abs(self.step_ang_vel[:, 0]) > 0.30) | (torch.abs(self.step_ang_vel[:, 1]) > 0.30)
+
+        # 5. Max episode duration reached
         max_reached = self.step_count >= self.max_steps
 
-        return crouch_or_collapse | torso_ground | head_ground | jumping | spinning | max_reached
+        return collapse | tilt | jumping | spinning | max_reached
 
     def _get_obs(self, env_ids):
-        cmds = torch.zeros((len(env_ids), 5), device=self.device, dtype=torch.float32)
+        n = len(env_ids)
+        cmds = torch.zeros((n, 5), device=self.device, dtype=torch.float32)
 
         waist_y = self.pos[env_ids, 0, 1]
         height_norm = ((self.ground_y - waist_y) / 430.0).unsqueeze(-1)
@@ -370,17 +457,18 @@ class RagdollLevel1Env:
         waist_angle = self.angle[env_ids, 0]
         angle_sin_cos = torch.stack([torch.sin(waist_angle), torch.cos(waist_angle)], dim=1)
 
-        waist_vel = self.vel[env_ids, 0] / 100.0
-        waist_ang_vel = self.ang_vel[env_ids, 0].unsqueeze(-1) / 10.0
+        waist_vel = self.step_vel[env_ids, 0] / 100.0
+        waist_ang_vel = self.step_ang_vel[env_ids, 0].unsqueeze(-1) / 10.0
 
         p_ang = self.angle[env_ids][:, self.parent_indices]
         c_ang = self.angle[env_ids][:, self.child_indices]
         rel_angles = torch.atan2(torch.sin(c_ang - p_ang), torch.cos(c_ang - p_ang))
 
-        p_w = self.ang_vel[env_ids][:, self.parent_indices]
-        c_w = self.ang_vel[env_ids][:, self.child_indices]
+        p_w = self.step_ang_vel[env_ids][:, self.parent_indices]
+        c_w = self.step_ang_vel[env_ids][:, self.child_indices]
         rel_ang_vels = (c_w - p_w) / 10.0
 
+        # Exact distance to ground normalized by 430 matching server.js
         body_ground_dists = (self.ground_y - self.pos[env_ids, 1:, 1]) / 430.0
 
         obs = torch.cat([
