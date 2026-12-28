@@ -18,15 +18,15 @@ function normalizeAngle(angle) {
 }
 
 const low_level_joints = [
-	{ parent: 'waist', child: 'torso', max_torque: 1500.0 },
+	{ parent: 'waist', child: 'torso', max_torque: 3500.0 },
 	{ parent: 'torso', child: 'head', max_torque: 800.0 },
 	{ parent: 'torso', child: 'front_upperarm', max_torque: 1000.0 },
 	{ parent: 'front_upperarm', child: 'front_forearm', max_torque: 800.0 },
 	{ parent: 'torso', child: 'back_upperarm', max_torque: 1000.0 },
 	{ parent: 'back_upperarm', child: 'back_forearm', max_torque: 800.0 },
-	{ parent: 'waist', child: 'front_upperleg', max_torque: 1800.0 },
+	{ parent: 'waist', child: 'front_upperleg', max_torque: 2500.0 },
 	{ parent: 'front_upperleg', child: 'front_lowerleg', max_torque: 1500.0 },
-	{ parent: 'waist', child: 'back_upperleg', max_torque: 1800.0 },
+	{ parent: 'waist', child: 'back_upperleg', max_torque: 2500.0 },
 	{ parent: 'back_upperleg', child: 'back_lowerleg', max_torque: 1500.0 }
 ];
 
@@ -134,16 +134,16 @@ function computeObservation(sim, cmds = [0, 0, 0, 0, 0]) {
 }
 
 const joint_limits = [
-	{ parent: 'waist', child: 'torso', min: -0.5, max: 0.5 },
-	{ parent: 'torso', child: 'head', min: -0.6, max: 0.6 },
-	{ parent: 'torso', child: 'front_upperarm', min: -2.8, max: 2.8 },
-	{ parent: 'torso', child: 'back_upperarm', min: -2.8, max: 2.8 },
-	{ parent: 'front_upperarm', child: 'front_forearm', min: -2.6, max: 0.0 },
-	{ parent: 'back_upperarm', child: 'back_forearm', min: -2.6, max: 0.0 },
-	{ parent: 'waist', child: 'front_upperleg', min: -1.8, max: 1.8 },
-	{ parent: 'waist', child: 'back_upperleg', min: -1.8, max: 1.8 },
-	{ parent: 'front_upperleg', child: 'front_lowerleg', min: 0.0, max: 2.6 },
-	{ parent: 'back_upperleg', child: 'back_lowerleg', min: 0.0, max: 2.6 }
+	{ parent: 'waist', child: 'torso', min: -0.4, max: 0.4 },
+	{ parent: 'torso', child: 'head', min: -0.5, max: 0.5 },
+	{ parent: 'torso', child: 'front_upperarm', min: -1.6, max: 0.6 },
+	{ parent: 'torso', child: 'back_upperarm', min: -1.6, max: 0.6 },
+	{ parent: 'front_upperarm', child: 'front_forearm', min: -2.4, max: 0.0 },
+	{ parent: 'back_upperarm', child: 'back_forearm', min: -2.4, max: 0.0 },
+	{ parent: 'waist', child: 'front_upperleg', min: -1.6, max: 0.9 },
+	{ parent: 'waist', child: 'back_upperleg', min: -1.6, max: 0.9 },
+	{ parent: 'front_upperleg', child: 'front_lowerleg', min: 0.0, max: 2.4 },
+	{ parent: 'back_upperleg', child: 'back_lowerleg', min: 0.0, max: 2.4 }
 ];
 
 function createSimulation() {
@@ -151,7 +151,9 @@ function createSimulation() {
 
 	const floor_body = Matter.Bodies.rectangle(600, 780, 2000, 200, {
 		isStatic: true,
-		label: 'floor'
+		label: 'floor',
+		friction: 0.9,
+		frictionStatic: 1.0
 	});
 	Matter.Composite.add(engine.world, floor_body);
 
@@ -204,6 +206,8 @@ function createSimulation() {
 		main_body.collisionFilter.group = fighter_group;
 		for (const sub of main_body.parts) sub.collisionFilter.group = fighter_group;
 		main_body.label = part_name;
+		main_body.friction = 0.8;
+		main_body.frictionStatic = 1.0;
 		fighter_bodies[part_name] = main_body;
 		Matter.Composite.add(engine.world, main_body);
 	}
@@ -225,18 +229,7 @@ function createSimulation() {
 		Matter.Composite.add(engine.world, constraint);
 	}
 
-	Matter.Events.on(engine, 'beforeUpdate', () => {
-		updateNN({ fighter_bodies: fighter_bodies });
-
-		for (let i = 0; i < low_level_joints.length; i++) {
-			const j = low_level_joints[i];
-			const torque = (latest_actions[i] * j.max_torque) / 20000.0;
-			const parent_b = fighter_bodies[j.parent];
-			const child_b = fighter_bodies[j.child];
-			if (parent_b) parent_b.torque += torque;
-			if (child_b) child_b.torque -= torque;
-		}
-
+	function enforceJointLimits() {
 		for (const limit of joint_limits) {
 			const parent_b = fighter_bodies[limit.parent];
 			const child_b = fighter_bodies[limit.child];
@@ -255,6 +248,25 @@ function createSimulation() {
 				}
 			}
 		}
+	}
+
+	Matter.Events.on(engine, 'beforeUpdate', () => {
+		updateNN({ fighter_bodies: fighter_bodies });
+
+		for (let i = 0; i < low_level_joints.length; i++) {
+			const j = low_level_joints[i];
+			const torque = (latest_actions[i] * j.max_torque) / 20000.0;
+			const parent_b = fighter_bodies[j.parent];
+			const child_b = fighter_bodies[j.child];
+			if (parent_b) parent_b.torque += torque;
+			if (child_b) child_b.torque -= torque;
+		}
+
+		enforceJointLimits();
+	});
+
+	Matter.Events.on(engine, 'afterUpdate', () => {
+		enforceJointLimits();
 	});
 
 	return {

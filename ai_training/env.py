@@ -75,18 +75,18 @@ class RagdollLevel1Env:
         self.parent_indices = self.joints[:, 0]
         self.child_indices = self.joints[:, 1]
 
-        # Exact joint limits from server.js
+        # Exact joint limits matching server.js
         self.joint_limits = torch.tensor([
-            [-0.5, 0.5],   # 0: spine
-            [-0.6, 0.6],   # 1: neck
-            [-2.8, 2.8],   # 2: front_shoulder
-            [-2.6, 0.0],   # 3: front_elbow
-            [-2.8, 2.8],   # 4: back_shoulder
-            [-2.6, 0.0],   # 5: back_elbow
-            [-1.8, 1.8],   # 6: front_hip
-            [0.0, 2.6],    # 7: front_knee
-            [-1.8, 1.8],   # 8: back_hip
-            [0.0, 2.6]     # 9: back_knee
+            [-0.4, 0.4],   # 0: spine
+            [-0.5, 0.5],   # 1: neck
+            [-1.6, 0.6],   # 2: front_shoulder (prevents backward/overhead flailing, keeps guard)
+            [-2.4, 0.0],   # 3: front_elbow (bent forward protecting chest)
+            [-1.6, 0.6],   # 4: back_shoulder
+            [-2.4, 0.0],   # 5: back_elbow
+            [-1.6, 0.9],   # 6: front_hip
+            [0.0, 2.4],    # 7: front_knee (0 straight, positive bends backwards)
+            [-1.6, 0.9],   # 8: back_hip
+            [0.0, 2.4]     # 9: back_knee
         ], device=self.device, dtype=torch.float32)
 
         # Local joint anchors on parent and child bodies
@@ -100,10 +100,10 @@ class RagdollLevel1Env:
             [0.2, -11.81], [1.133, -16.511], [0.142, -20.07], [1.341, -16.496], [0.479, -20.063]
         ], device=self.device, dtype=torch.float32)
 
-        # Exact max torques from server.js
+        # Exact max torques matching server.js
         self.max_torques = torch.tensor([
-            1500.0, 800.0, 1000.0, 800.0, 1000.0,
-            800.0, 1800.0, 1500.0, 1800.0, 1500.0
+            3500.0, 800.0, 1000.0, 800.0, 1000.0,
+            800.0, 2500.0, 1500.0, 2500.0, 1500.0
         ], device=self.device, dtype=torch.float32)
 
         # Physics simulation constants
@@ -169,14 +169,14 @@ class RagdollLevel1Env:
             waist_angle[mode_standing] = torch.randn(k_st, device=self.device) * 0.04
             rel_angles[mode_standing, 0] = 0.08   # spine: torso slightly forward
             rel_angles[mode_standing, 1] = -0.05  # neck: head upright
-            rel_angles[mode_standing, 2] = 0.50   # front_shoulder: forward guard
-            rel_angles[mode_standing, 3] = -1.35  # front_elbow: bent protecting chest
-            rel_angles[mode_standing, 4] = 0.35   # back_shoulder: tucked
-            rel_angles[mode_standing, 5] = -1.50  # back_elbow: bent protecting jaw
+            rel_angles[mode_standing, 2] = -0.50  # front_shoulder: forward guard in front
+            rel_angles[mode_standing, 3] = -1.30  # front_elbow: bent protecting chest
+            rel_angles[mode_standing, 4] = -0.40  # back_shoulder: forward guard in front
+            rel_angles[mode_standing, 5] = -1.40  # back_elbow: bent protecting jaw
             rel_angles[mode_standing, 6] = -0.18  # front_hip: slight flex
-            rel_angles[mode_standing, 7] = 0.30   # front_knee: slight athletic bend
+            rel_angles[mode_standing, 7] = 0.25   # front_knee: slight athletic bend
             rel_angles[mode_standing, 8] = -0.18  # back_hip: slight flex
-            rel_angles[mode_standing, 9] = 0.30   # back_knee: slight athletic bend
+            rel_angles[mode_standing, 9] = 0.25   # back_knee: slight athletic bend
 
         # Mode 1: Lying flat on ground (face up or face down)
         if mode_lying.any():
@@ -193,43 +193,43 @@ class RagdollLevel1Env:
             waist_angle[mode_crouch] = torch.randn(k_cr, device=self.device) * 0.05
             rel_angles[mode_crouch, 0] = 0.15
             rel_angles[mode_crouch, 1] = -0.05
-            rel_angles[mode_crouch, 2] = 0.50
-            rel_angles[mode_crouch, 3] = -1.35
-            rel_angles[mode_crouch, 4] = 0.35
-            rel_angles[mode_crouch, 5] = -1.50
-            rel_angles[mode_crouch, 6] = -0.50
-            rel_angles[mode_crouch, 7] = 0.85
-            rel_angles[mode_crouch, 8] = -0.50
-            rel_angles[mode_crouch, 9] = 0.85
+            rel_angles[mode_crouch, 2] = -0.50
+            rel_angles[mode_crouch, 3] = -1.30
+            rel_angles[mode_crouch, 4] = -0.40
+            rel_angles[mode_crouch, 5] = -1.40
+            rel_angles[mode_crouch, 6] = -0.45
+            rel_angles[mode_crouch, 7] = 0.70
+            rel_angles[mode_crouch, 8] = -0.45
+            rel_angles[mode_crouch, 9] = 0.70
 
         # Mode 3: Tilted / Off-balance
         if mode_tilted.any():
             k_ti = mode_tilted.sum()
             waist_y[mode_tilted] = 595.0 + torch.randn(k_ti, device=self.device) * 8.0
-            waist_angle[mode_tilted] = torch.empty(k_ti, device=self.device).uniform_(-0.5, 0.5)
+            waist_angle[mode_tilted] = torch.empty(k_ti, device=self.device).uniform_(-0.4, 0.4)
             rel_angles[mode_tilted, 0] = 0.08
-            rel_angles[mode_tilted, 2] = 0.50
-            rel_angles[mode_tilted, 3] = -1.35
-            rel_angles[mode_tilted, 4] = 0.35
-            rel_angles[mode_tilted, 5] = -1.50
+            rel_angles[mode_tilted, 2] = -0.50
+            rel_angles[mode_tilted, 3] = -1.30
+            rel_angles[mode_tilted, 4] = -0.40
+            rel_angles[mode_tilted, 5] = -1.40
             rel_angles[mode_tilted, 6] = -0.18
-            rel_angles[mode_tilted, 7] = 0.30
+            rel_angles[mode_tilted, 7] = 0.25
             rel_angles[mode_tilted, 8] = -0.18
-            rel_angles[mode_tilted, 9] = 0.30
+            rel_angles[mode_tilted, 9] = 0.25
 
         # Mode 4: Airborne drop
         if mode_air.any():
             k_ai = mode_air.sum()
-            waist_y[mode_air] = torch.empty(k_ai, device=self.device).uniform_(280.0, 480.0)
-            waist_angle[mode_air] = torch.empty(k_ai, device=self.device).uniform_(-0.4, 0.4)
-            rel_angles[mode_air, 2] = 0.50
-            rel_angles[mode_air, 3] = -1.35
-            rel_angles[mode_air, 4] = 0.35
-            rel_angles[mode_air, 5] = -1.50
+            waist_y[mode_air] = torch.empty(k_ai, device=self.device).uniform_(320.0, 480.0)
+            waist_angle[mode_air] = torch.empty(k_ai, device=self.device).uniform_(-0.3, 0.3)
+            rel_angles[mode_air, 2] = -0.50
+            rel_angles[mode_air, 3] = -1.30
+            rel_angles[mode_air, 4] = -0.40
+            rel_angles[mode_air, 5] = -1.40
             rel_angles[mode_air, 6] = -0.18
-            rel_angles[mode_air, 7] = 0.30
+            rel_angles[mode_air, 7] = 0.25
             rel_angles[mode_air, 8] = -0.18
-            rel_angles[mode_air, 9] = 0.30
+            rel_angles[mode_air, 9] = 0.25
 
         self.pos[env_ids, 0, 0] = waist_x
         self.pos[env_ids, 0, 1] = waist_y
@@ -437,34 +437,46 @@ class RagdollLevel1Env:
         torso_angle = torch.atan2(torch.sin(self.angle[:, 1]), torch.cos(self.angle[:, 1]))
         head_angle = torch.atan2(torch.sin(self.angle[:, 2]), torch.cos(self.angle[:, 2]))
 
-        f_foot_y = self.pos[:, 8, 1]
+        f_foot_y = self.pos[:, 8, 1] + 23.0
         f_foot_x = self.pos[:, 8, 0]
-        b_foot_y = self.pos[:, 10, 1]
+        b_foot_y = self.pos[:, 10, 1] + 23.0
         b_foot_x = self.pos[:, 10, 0]
 
-        # 1. Feet Ground Support & Vertical Legs Factor:
-        # Prevents the cheat of lying or sitting on the butt with feet on the ground.
-        # Both feet must touch the floor (y ≈ 659.6)
-        f_foot_dist = torch.abs(f_foot_y - 659.6)
-        b_foot_dist = torch.abs(b_foot_y - 659.6)
-        feet_on_ground = torch.exp(- ((f_foot_dist + b_foot_dist) / 15.0) ** 2)
+        # 1. Progressive Standup Gradient (continuous upward potential from floor to standing):
+        # Monotonic, unbroken gradient: rewarded for lifting head, uprighting torso, and lifting waist
+        head_elevation = torch.clamp((self.ground_y - head_y - 20.0) / 145.0, min=0.0, max=1.0)
+        waist_elevation = torch.clamp((self.ground_y - waist_y - 15.0) / 74.0, min=0.0, max=1.0)
+        torso_upright = torch.clamp(torch.cos(torso_angle), min=0.0, max=1.0)
+        waist_upright = torch.clamp(torch.cos(waist_angle), min=0.0, max=1.0)
+        standup_progress_reward = (
+            head_elevation * 2.5 +
+            waist_elevation * 2.5 +
+            torso_upright * 1.5 +
+            waist_upright * 0.5
+        )
 
-        # Legs must be vertically oriented (cos of lower legs close to 1.0; 0.0 when horizontal on ground)
+        # 2. Dynamic Center of Mass (COM) Balance over Base of Support:
+        # Calculates true physical COM across all 11 bodies
+        com_x = torch.sum(self.pos[:, :, 0] * self.mass, dim=1) / torch.sum(self.mass)
+        feet_center_x = 0.5 * (f_foot_x + b_foot_x)
+        # Stepping under COM is rewarded; prevents flexing knees when leaning forward
+        com_balance = torch.exp(- ((com_x - feet_center_x) / 32.0) ** 2)
+
+        # 3. Ground Contact & Vertical Support:
+        f_contact = torch.clamp((f_foot_y - 655.0) / 20.0, min=0.0, max=1.0)
+        b_contact = torch.clamp((b_foot_y - 655.0) / 20.0, min=0.0, max=1.0)
+        both_feet_contact = f_contact * b_contact
+
         f_leg_vertical = torch.clamp(torch.cos(self.angle[:, 8]), min=0.0, max=1.0)
         b_leg_vertical = torch.clamp(torch.cos(self.angle[:, 10]), min=0.0, max=1.0)
-        legs_vertical = f_leg_vertical * b_leg_vertical
+        legs_vertical = 0.5 * (f_leg_vertical + b_leg_vertical)
 
-        # Waist must be supported above the feet (elevation > 50px above feet)
-        waist_above_feet = torch.clamp((0.5 * (f_foot_y + b_foot_y) - waist_y - 45.0) / 25.0, min=0.0, max=1.0)
+        waist_above_feet = torch.clamp((0.5 * (f_foot_y + b_foot_y) - waist_y - 20.0) / 60.0, min=0.0, max=1.0)
 
-        # Feet must be horizontally centered under waist
-        feet_center_x = 0.5 * (f_foot_x + b_foot_x)
-        support_balance = torch.exp(- ((waist_x - feet_center_x) / 25.0) ** 2)
+        # Standing quality: near 1.0 when feet on ground, legs upright, waist high, COM balanced
+        standing_quality = both_feet_contact * legs_vertical * waist_above_feet * com_balance
 
-        # Compound metric: 0.0 when lying/sitting, near 1.0 ONLY when genuinely standing on feet
-        standing_on_feet = feet_on_ground * legs_vertical * waist_above_feet * support_balance
-
-        # 2. Joint relative angles:
+        # 4. Joint relative angles:
         p_ang = self.angle[:, self.parent_indices]
         c_ang = self.angle[:, self.child_indices]
         rel_angles = torch.atan2(torch.sin(c_ang - p_ang), torch.cos(c_ang - p_ang))
@@ -476,55 +488,48 @@ class RagdollLevel1Env:
         f_knee_rel     = rel_angles[:, 7] # front_knee
         b_knee_rel     = rel_angles[:, 9] # back_knee
 
-        # 3. Slightly crouched knees (athletic spring bend, not hyperextended straight 0.0 or deep squat):
-        knee_crouch = (torch.exp(- ((f_knee_rel - 0.30) / 0.20) ** 2) + torch.exp(- ((b_knee_rel - 0.30) / 0.20) ** 2)) * 0.5
+        # 5. Slightly crouched knees (athletic spring bend, not hyperextended 0.0 or deep squat):
+        knee_crouch = (torch.exp(- ((f_knee_rel - 0.25) / 0.20) ** 2) + torch.exp(- ((b_knee_rel - 0.25) / 0.20) ** 2)) * 0.5
 
-        # 4. Fight Guard Position for Arms:
-        # Shoulders forward, elbows bent protecting chest/chin
+        # 6. Precision Standing & Stillness:
+        height_precision = torch.exp(- ((waist_y - 591.0) / 16.0) ** 2)
+        standing_bonus = standing_quality * (3.0 + height_precision * 3.0 + knee_crouch * 1.5)
+
+        waist_speed = torch.norm(self.step_vel[:, 0], dim=1)
+        stillness_bonus = standing_quality * torch.exp(- (waist_speed / 2.0) ** 2) * 1.5
+
+        # 7. Fight Guard Position for Arms:
+        # Negative angle moves shoulders forward in front of chest; bent elbows protect chin
         guard_reward = (
-            torch.exp(- ((f_shoulder_rel - 0.50) / 0.30) ** 2) +
-            torch.exp(- ((b_shoulder_rel - 0.35) / 0.30) ** 2) +
-            torch.exp(- ((f_elbow_rel + 1.35) / 0.35) ** 2) +
-            torch.exp(- ((b_elbow_rel + 1.50) / 0.35) ** 2)
+            torch.exp(- ((f_shoulder_rel + 0.50) / 0.30) ** 2) +
+            torch.exp(- ((b_shoulder_rel + 0.40) / 0.30) ** 2) +
+            torch.exp(- ((f_elbow_rel + 1.30) / 0.35) ** 2) +
+            torch.exp(- ((b_elbow_rel + 1.40) / 0.35) ** 2)
         ) * 0.75
 
-        # 5. Penalties for arms reaching skyward and hyperextended elbows:
+        # 8. Penalties for arms reaching skyward and hyperextended straight elbows:
         f_forearm_y = self.pos[:, 4, 1]
         b_forearm_y = self.pos[:, 6, 1]
         f_arm_sky = torch.clamp((head_y - f_forearm_y) / 20.0, min=0.0, max=3.0)
         b_arm_sky = torch.clamp((head_y - b_forearm_y) / 20.0, min=0.0, max=3.0)
-        sky_arm_penalty = (f_arm_sky + b_arm_sky) * 1.5
-        straight_elbow_penalty = (torch.clamp(f_elbow_rel + 0.40, min=0.0) + torch.clamp(b_elbow_rel + 0.40, min=0.0)) * 2.0
+        sky_arm_penalty = torso_upright * (f_arm_sky + b_arm_sky) * 1.0
 
-        # 6. Progressive Standup Potential:
-        # Continuous monotonic upward gradient from ground to standing, scaled by waist elevation
-        waist_elevation = torch.clamp((self.ground_y - waist_y - 25.0) / 65.0, min=0.0, max=1.0)
-        upright_cos = torch.clamp(torch.cos(waist_angle), min=0.0) * torch.clamp(torch.cos(torso_angle), min=0.0)
-        standup_progress_reward = waist_elevation * 3.0 + (waist_elevation * upright_cos) * 2.0
+        straight_elbow_penalty = (torch.clamp(f_elbow_rel + 0.30, min=0.0) + torch.clamp(b_elbow_rel + 0.30, min=0.0)) * 1.5
 
-        # 7. Precision Stance & Stillness (gated by standing_on_feet):
-        height_precision = standing_on_feet * torch.exp(- ((waist_y - 591.0) / 12.0) ** 2) * 3.0
-        standing_feet_bonus = standing_on_feet * 4.0
-        knee_crouch_bonus = standing_on_feet * knee_crouch * 1.5
-        waist_speed = torch.norm(self.step_vel[:, 0], dim=1)
-        stillness_bonus = standing_on_feet * torch.exp(- (waist_speed / 1.5) ** 2) * 2.5
-
-        # 8. Spin & Jump Penalties:
-        spin_penalty = torch.clamp(torch.sum(self.step_ang_vel ** 2, dim=1) * 8.0, max=6.0)
+        # 9. Spin & Jump Penalties:
+        spin_penalty = torch.clamp(torch.sum(self.step_ang_vel ** 2, dim=1) * 6.0, max=5.0)
         is_airborne = (f_foot_y < 650.0) & (b_foot_y < 650.0)
         upward_waist_vel = torch.clamp(-self.step_vel[:, 0, 1], min=0.0)
         jump_penalty = torch.clamp((upward_waist_vel ** 2) * 1.0, max=5.0) * is_airborne.float()
 
-        # 9. Energy & Smoothness:
-        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.15
-        alive_reward = 1.5
+        # 10. Energy & Alive:
+        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.08
+        alive_reward = 1.0
 
         total_reward = (
             alive_reward +
             standup_progress_reward +
-            standing_feet_bonus +
-            height_precision +
-            knee_crouch_bonus +
+            standing_bonus +
             guard_reward +
             stillness_bonus -
             sky_arm_penalty -
