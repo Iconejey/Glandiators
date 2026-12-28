@@ -32,14 +32,42 @@ const low_level_joints = [
 
 const low_level_other_bodies = ['torso', 'head', 'front_upperarm', 'front_forearm', 'back_upperarm', 'back_forearm', 'front_upperleg', 'front_lowerleg', 'back_upperleg', 'back_lowerleg'];
 
+function getLatestLevel1Model() {
+	const dir_path = path.join(__dirname, 'ai_training');
+	const files = fs
+		.readdirSync(dir_path)
+		.filter(name => name.startsWith('level1') && name.endsWith('.onnx'))
+		.map(name => {
+			const file_path = path.join(dir_path, name);
+			const stats = fs.statSync(file_path);
+			return { name, path: file_path, mtime: stats.mtimeMs };
+		})
+		.sort((a, b) => b.mtime - a.mtime);
+
+	if (files.length === 0) return null;
+	return files[0].path;
+}
+
 let nn_session = null;
-const model_path = path.join(__dirname, 'ai_training/level1_20261227_233955_5m.onnx');
-ort.InferenceSession.create(model_path)
-	.then(session => {
+let current_model_path = null;
+
+async function loadLatestModel() {
+	const latest_path = getLatestLevel1Model();
+	if (!latest_path || latest_path === current_model_path) return;
+
+	try {
+		console.log('Loading new low-level ONNX model:', path.basename(latest_path));
+		const session = await ort.InferenceSession.create(latest_path);
 		nn_session = session;
-		console.log('Low-level NN ONNX session loaded successfully.');
-	})
-	.catch(err => console.error('Failed to load ONNX model:', err));
+		current_model_path = latest_path;
+		console.log('Low-level NN ONNX session updated successfully to:', path.basename(latest_path));
+	} catch (err) {
+		console.error('Failed to load ONNX model:', err);
+	}
+}
+
+loadLatestModel();
+setInterval(loadLatestModel, 5000);
 
 const latest_actions = new Float32Array(10);
 let is_inferring = false;
