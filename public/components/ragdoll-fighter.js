@@ -60,6 +60,8 @@ class RagdollFighter extends CustomComponent {
 				this.render_time = null;
 				this.time_offset = null;
 				this.emit('reset');
+			} else if (e.key === ' ' || e.key?.toLowerCase() === 'p') {
+				this.emit('toggle_pause');
 			}
 		});
 	}

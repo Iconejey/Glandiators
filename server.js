@@ -146,6 +146,34 @@ const joint_limits = [
 	{ name: 'back_knee', parent: 'back_upperleg', child: 'back_lowerleg', min: 0.0, max: 2.4 }
 ];
 
+const guard_pose = {
+	waist: { x: 600.0, y: 589.44, angle: 0.0 },
+	torso: { x: 599.65, y: 556.83, angle: 0.0 },
+	head: { x: 599.7, y: 518.95, angle: 0.0 },
+	front_upperarm: { x: 626.36, y: 556.75, angle: -0.5 },
+	front_forearm: { x: 646.59, y: 570.66, angle: -1.8 },
+	back_upperarm: { x: 585.7, y: 556.91, angle: -0.4 },
+	back_forearm: { x: 604.27, y: 571.45, angle: -1.8 },
+	front_upperleg: { x: 612.77, y: 616.61, angle: -0.15 },
+	front_lowerleg: { x: 613.32, y: 657.61, angle: 0.1 },
+	back_upperleg: { x: 586.44, y: 616.39, angle: 0.1 },
+	back_lowerleg: { x: 576.25, y: 656.1, angle: 0.35 }
+};
+
+function applyGuardPose(fighter_bodies) {
+	for (const part_name in guard_pose) {
+		const b = fighter_bodies[part_name];
+		if (!b) continue;
+		const pose = guard_pose[part_name];
+		Matter.Body.setAngle(b, pose.angle);
+		Matter.Body.setPosition(b, { x: pose.x, y: pose.y });
+		Matter.Body.setVelocity(b, { x: 0, y: 0 });
+		Matter.Body.setAngularVelocity(b, 0);
+	}
+}
+
+let is_paused = true;
+
 function createSimulation() {
 	const engine = Matter.Engine.create();
 
@@ -295,6 +323,7 @@ function createSimulation() {
 }
 
 const sim = createSimulation();
+applyGuardPose(sim.fighter_bodies);
 
 const server = new Server(8012, __dirname, srv => {
 	srv.useLogs();
@@ -360,15 +389,12 @@ const server = new Server(8012, __dirname, srv => {
 
 		socket.on('reset', () => {
 			releaseMouse();
-			for (const part_name in sim.fighter_bodies) {
-				const b = sim.fighter_bodies[part_name];
-				const initial_pos = sim.part_positions[part_name];
+			applyGuardPose(sim.fighter_bodies);
+		});
 
-				Matter.Body.setPosition(b, initial_pos);
-				Matter.Body.setAngle(b, 0);
-				Matter.Body.setVelocity(b, { x: 0, y: 0 });
-				Matter.Body.setAngularVelocity(b, 0);
-			}
+		socket.on('toggle_pause', () => {
+			is_paused = !is_paused;
+			console.log('Simulation paused:', is_paused);
 		});
 	});
 
@@ -384,7 +410,9 @@ const server = new Server(8012, __dirname, srv => {
 
 		accumulator += delta;
 		while (accumulator >= time_step) {
-			Matter.Engine.update(sim.engine, time_step);
+			if (!is_paused) {
+				Matter.Engine.update(sim.engine, time_step);
+			}
 			accumulator -= time_step;
 		}
 	}, 1000 / 60);
