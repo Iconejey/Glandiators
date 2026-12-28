@@ -134,16 +134,16 @@ function computeObservation(sim, cmds = [0, 0, 0, 0, 0]) {
 }
 
 const joint_limits = [
-	{ parent: 'waist', child: 'torso', min: -0.4, max: 0.4 },
-	{ parent: 'torso', child: 'head', min: -0.5, max: 0.5 },
-	{ parent: 'torso', child: 'front_upperarm', min: -1.6, max: 0.6 },
-	{ parent: 'torso', child: 'back_upperarm', min: -1.6, max: 0.6 },
-	{ parent: 'front_upperarm', child: 'front_forearm', min: -2.4, max: 0.0 },
-	{ parent: 'back_upperarm', child: 'back_forearm', min: -2.4, max: 0.0 },
-	{ parent: 'waist', child: 'front_upperleg', min: -1.6, max: 0.9 },
-	{ parent: 'waist', child: 'back_upperleg', min: -1.6, max: 0.9 },
-	{ parent: 'front_upperleg', child: 'front_lowerleg', min: 0.0, max: 2.4 },
-	{ parent: 'back_upperleg', child: 'back_lowerleg', min: 0.0, max: 2.4 }
+	{ name: 'spine', parent: 'waist', child: 'torso', min: -0.4, max: 0.4 },
+	{ name: 'neck', parent: 'torso', child: 'head', min: -0.5, max: 0.5 },
+	{ name: 'front_shoulder', parent: 'torso', child: 'front_upperarm', min: -1.6, max: 0.6 },
+	{ name: 'front_elbow', parent: 'front_upperarm', child: 'front_forearm', min: -2.4, max: 0.0 },
+	{ name: 'back_shoulder', parent: 'torso', child: 'back_upperarm', min: -1.6, max: 0.6 },
+	{ name: 'back_elbow', parent: 'back_upperarm', child: 'back_forearm', min: -2.4, max: 0.0 },
+	{ name: 'front_hip', parent: 'waist', child: 'front_upperleg', min: -1.6, max: 0.9 },
+	{ name: 'front_knee', parent: 'front_upperleg', child: 'front_lowerleg', min: 0.0, max: 2.4 },
+	{ name: 'back_hip', parent: 'waist', child: 'back_upperleg', min: -1.6, max: 0.9 },
+	{ name: 'back_knee', parent: 'back_upperleg', child: 'back_lowerleg', min: 0.0, max: 2.4 }
 ];
 
 function createSimulation() {
@@ -236,14 +236,31 @@ function createSimulation() {
 			if (!parent_b || !child_b) continue;
 
 			const rel = normalizeAngle(child_b.angle - parent_b.angle);
-			if (rel < limit.min) {
-				Matter.Body.setAngle(child_b, parent_b.angle + limit.min);
-				if (child_b.angularVelocity < parent_b.angularVelocity) {
+			let target = null;
+			if (rel < limit.min) target = parent_b.angle + limit.min;
+			else if (rel > limit.max) target = parent_b.angle + limit.max;
+
+			if (target !== null) {
+				const j_data = skeleton_data.joints[limit.name];
+				const is_parent_a = j_data.part_a === limit.parent;
+				const r_p = is_parent_a ? j_data.local_position_a : j_data.local_position_b;
+				const r_c = is_parent_a ? j_data.local_position_b : j_data.local_position_a;
+
+				const cos_p = Math.cos(parent_b.angle),
+					sin_p = Math.sin(parent_b.angle);
+				const pivot_x = parent_b.position.x + r_p.x * cos_p - r_p.y * sin_p;
+				const pivot_y = parent_b.position.y + r_p.x * sin_p + r_p.y * cos_p;
+
+				Matter.Body.setAngle(child_b, target);
+				const cos_c = Math.cos(target),
+					sin_c = Math.sin(target);
+				const new_c_x = pivot_x - (r_c.x * cos_c - r_c.y * sin_c);
+				const new_c_y = pivot_y - (r_c.x * sin_c + r_c.y * cos_c);
+				Matter.Body.setPosition(child_b, { x: new_c_x, y: new_c_y });
+
+				if (rel < limit.min && child_b.angularVelocity < parent_b.angularVelocity) {
 					Matter.Body.setAngularVelocity(child_b, parent_b.angularVelocity);
-				}
-			} else if (rel > limit.max) {
-				Matter.Body.setAngle(child_b, parent_b.angle + limit.max);
-				if (child_b.angularVelocity > parent_b.angularVelocity) {
+				} else if (rel > limit.max && child_b.angularVelocity > parent_b.angularVelocity) {
 					Matter.Body.setAngularVelocity(child_b, parent_b.angularVelocity);
 				}
 			}

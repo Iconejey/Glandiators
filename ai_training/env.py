@@ -362,10 +362,27 @@ class RagdollLevel1Env:
             for k in range(10):
                 c = c_ids[k]
                 p = p_ids[k]
-                self.angle[:, c] = torch.where(low_viol[:, k], self.angle[:, p] + min_a[0, k], self.angle[:, c])
-                self.angle[:, c] = torch.where(high_viol[:, k], self.angle[:, p] + max_a[0, k], self.angle[:, c])
-                self.ang_vel[:, c] = torch.where(low_viol[:, k] & (self.ang_vel[:, c] < self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
-                self.ang_vel[:, c] = torch.where(high_viol[:, k] & (self.ang_vel[:, c] > self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
+                viol = low_viol[:, k] | high_viol[:, k]
+                if viol.any():
+                    target_ang = torch.where(low_viol[:, k], self.angle[:, p] + min_a[0, k], self.angle[:, c])
+                    target_ang = torch.where(high_viol[:, k], self.angle[:, p] + max_a[0, k], target_ang)
+                    self.angle[:, c] = target_ang
+                    self.ang_vel[:, c] = torch.where(low_viol[:, k] & (self.ang_vel[:, c] < self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
+                    self.ang_vel[:, c] = torch.where(high_viol[:, k] & (self.ang_vel[:, c] > self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
+
+                    # Maintain exact anchor alignment around joint pivot (zero constraint stretching)
+                    cos_p_k = torch.cos(self.angle[:, p])
+                    sin_p_k = torch.sin(self.angle[:, p])
+                    pivot_x = self.pos[:, p, 0] + cos_p_k * r_p[k, 0] - sin_p_k * r_p[k, 1]
+                    pivot_y = self.pos[:, p, 1] + sin_p_k * r_p[k, 0] + cos_p_k * r_p[k, 1]
+
+                    cos_c_k = torch.cos(target_ang)
+                    sin_c_k = torch.sin(target_ang)
+                    new_c_x = pivot_x - (cos_c_k * r_c[k, 0] - sin_c_k * r_c[k, 1])
+                    new_c_y = pivot_y - (sin_c_k * r_c[k, 0] + cos_c_k * r_c[k, 1])
+
+                    self.pos[:, c, 0] = torch.where(viol, new_c_x, self.pos[:, c, 0])
+                    self.pos[:, c, 1] = torch.where(viol, new_c_y, self.pos[:, c, 1])
 
             # 4. Exact Ground Contact with Body Bottom Offsets (Matter.js restitution = 0)
             body_bottom_y = self.pos[:, :, 1] + self.body_bottom_offsets
@@ -400,10 +417,27 @@ class RagdollLevel1Env:
         for k in range(10):
             c = c_ids[k]
             p = p_ids[k]
-            self.angle[:, c] = torch.where(low_viol[:, k], self.angle[:, p] + min_a[0, k], self.angle[:, c])
-            self.angle[:, c] = torch.where(high_viol[:, k], self.angle[:, p] + max_a[0, k], self.angle[:, c])
-            self.ang_vel[:, c] = torch.where(low_viol[:, k] & (self.ang_vel[:, c] < self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
-            self.ang_vel[:, c] = torch.where(high_viol[:, k] & (self.ang_vel[:, c] > self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
+            viol = low_viol[:, k] | high_viol[:, k]
+            if viol.any():
+                target_ang = torch.where(low_viol[:, k], self.angle[:, p] + min_a[0, k], self.angle[:, c])
+                target_ang = torch.where(high_viol[:, k], self.angle[:, p] + max_a[0, k], target_ang)
+                self.angle[:, c] = target_ang
+                self.ang_vel[:, c] = torch.where(low_viol[:, k] & (self.ang_vel[:, c] < self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
+                self.ang_vel[:, c] = torch.where(high_viol[:, k] & (self.ang_vel[:, c] > self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
+
+                # Maintain exact anchor alignment around joint pivot (zero constraint stretching)
+                cos_p_k = torch.cos(self.angle[:, p])
+                sin_p_k = torch.sin(self.angle[:, p])
+                pivot_x = self.pos[:, p, 0] + cos_p_k * r_p[k, 0] - sin_p_k * r_p[k, 1]
+                pivot_y = self.pos[:, p, 1] + sin_p_k * r_p[k, 0] + cos_p_k * r_p[k, 1]
+
+                cos_c_k = torch.cos(target_ang)
+                sin_c_k = torch.sin(target_ang)
+                new_c_x = pivot_x - (cos_c_k * r_c[k, 0] - sin_c_k * r_c[k, 1])
+                new_c_y = pivot_y - (sin_c_k * r_c[k, 0] + cos_c_k * r_c[k, 1])
+
+                self.pos[:, c, 0] = torch.where(viol, new_c_x, self.pos[:, c, 0])
+                self.pos[:, c, 1] = torch.where(viol, new_c_y, self.pos[:, c, 1])
 
         # Per-frame displacements matching Matter.js velocity scale
         self.step_vel = self.pos - pos_start
@@ -448,19 +482,25 @@ class RagdollLevel1Env:
         waist_elevation = torch.clamp((self.ground_y - waist_y - 15.0) / 74.0, min=0.0, max=1.0)
         torso_upright = torch.clamp(torch.cos(torso_angle), min=0.0, max=1.0)
         waist_upright = torch.clamp(torch.cos(waist_angle), min=0.0, max=1.0)
-        standup_progress_reward = (
-            head_elevation * 2.5 +
-            waist_elevation * 2.5 +
-            torso_upright * 1.5 +
-            waist_upright * 0.5
-        )
 
         # 2. Dynamic Center of Mass (COM) Balance over Base of Support:
         # Calculates true physical COM across all 11 bodies
         com_x = torch.sum(self.pos[:, :, 0] * self.mass, dim=1) / torch.sum(self.mass)
         feet_center_x = 0.5 * (f_foot_x + b_foot_x)
-        # Stepping under COM is rewarded; prevents flexing knees when leaning forward
-        com_balance = torch.exp(- ((com_x - feet_center_x) / 32.0) ** 2)
+        com_dist = torch.abs(com_x - feet_center_x)
+        com_support = torch.exp(- (com_dist / 28.0) ** 2)
+        com_balance = com_support
+
+        # Standup progress reward is gated by COM support to prevent levitation or impossible leaning stances
+        standup_progress_reward = (
+            head_elevation * 2.5 +
+            waist_elevation * 2.5 +
+            torso_upright * 1.5 +
+            waist_upright * 0.5
+        ) * (0.2 + 0.8 * com_support)
+
+        # Penalty if center of mass is detached from feet support base
+        com_offset_penalty = torch.clamp((com_dist - 35.0) / 15.0, min=0.0, max=3.0) * 2.5
 
         # 3. Ground Contact & Vertical Support:
         f_contact = torch.clamp((f_foot_y - 655.0) / 20.0, min=0.0, max=1.0)
@@ -512,18 +552,28 @@ class RagdollLevel1Env:
         b_forearm_y = self.pos[:, 6, 1]
         f_arm_sky = torch.clamp((head_y - f_forearm_y) / 20.0, min=0.0, max=3.0)
         b_arm_sky = torch.clamp((head_y - b_forearm_y) / 20.0, min=0.0, max=3.0)
-        sky_arm_penalty = torso_upright * (f_arm_sky + b_arm_sky) * 1.0
+        sky_arm_penalty = torso_upright * (f_arm_sky + b_arm_sky) * 1.5
 
         straight_elbow_penalty = (torch.clamp(f_elbow_rel + 0.30, min=0.0) + torch.clamp(b_elbow_rel + 0.30, min=0.0)) * 1.5
 
-        # 9. Spin & Jump Penalties:
+        # 9. Joint Limit Proximity & Action Saturation Penalties:
+        # Strongly penalizes slamming servos into mechanical stops to prevent angle-locking exploits
+        min_limits = self.joint_limits[:, 0].unsqueeze(0)
+        max_limits = self.joint_limits[:, 1].unsqueeze(0)
+        near_min = torch.relu(min_limits + 0.06 - rel_angles)
+        near_max = torch.relu(rel_angles - (max_limits - 0.06))
+        joint_limit_penalty = torch.sum(near_min + near_max, dim=1) * 2.5
+
+        action_saturation_penalty = torch.mean(torch.clamp(torch.abs(actions) - 0.88, min=0.0) * 10.0, dim=1) * 2.0
+
+        # 10. Spin & Jump Penalties:
         spin_penalty = torch.clamp(torch.sum(self.step_ang_vel ** 2, dim=1) * 6.0, max=5.0)
         is_airborne = (f_foot_y < 650.0) & (b_foot_y < 650.0)
         upward_waist_vel = torch.clamp(-self.step_vel[:, 0, 1], min=0.0)
         jump_penalty = torch.clamp((upward_waist_vel ** 2) * 1.0, max=5.0) * is_airborne.float()
 
-        # 10. Energy & Alive:
-        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.08
+        # 11. Energy & Alive:
+        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.10
         alive_reward = 1.0
 
         total_reward = (
@@ -534,6 +584,9 @@ class RagdollLevel1Env:
             stillness_bonus -
             sky_arm_penalty -
             straight_elbow_penalty -
+            joint_limit_penalty -
+            action_saturation_penalty -
+            com_offset_penalty -
             spin_penalty -
             jump_penalty -
             smoothness_penalty -
