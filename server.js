@@ -276,8 +276,8 @@ const server = new Server(8012, __dirname, srv => {
 			floor: {
 				x: sim.floor_body.position.x,
 				y: sim.floor_body.position.y,
-				width: 1200,
-				height: 40
+				width: 2000,
+				height: 200
 			}
 		});
 
