@@ -200,6 +200,9 @@ def train():
     # Initialize Distributed Multi-GPU Manager
     manager = DistributedMultiGPUManager(num_envs=args.envs, devices=devices, lr=args.lr, resume_path=resume_path)
 
+    initial_lr = args.lr
+    min_lr = initial_lr * 0.10 # Learning rate decays down to 10% of initial
+
     num_steps = 64 # Rollout steps per update
     ppo_epochs = 4
     mini_batch_size = 32768 # per GPU mini-batch
@@ -214,6 +217,12 @@ def train():
     total_timesteps = 0
     iteration = 0
 
+    # Best model tracking based on exponential moving average reward
+    best_weights = None
+    best_smoothed_reward = -float('inf')
+    smoothed_reward = None
+    alpha = 0.20 # Smoothing factor for rolling reward window
+
     print("\nStarting Parallel PPO training loop...")
 
     while True:
@@ -222,6 +231,13 @@ def train():
             elapsed_m = elapsed / 60.0
             print(f"\nTraining duration of {duration_minutes:g} minute(s) reached ({elapsed_m:.1f}m). Stopping.")
             break
+
+        # Linear learning rate decay over the training duration
+        progress = min(1.0, elapsed / max(1.0, duration_seconds))
+        current_lr = max(min_lr, initial_lr * (1.0 - 0.90 * progress))
+        for opt in manager.optimizers:
+            for param_group in opt.param_groups:
+                param_group['lr'] = current_lr
 
         iteration += 1
         iter_start = time.time()
@@ -350,15 +366,35 @@ def train():
         mean_pg_loss = float(np.mean(pg_losses))
         mean_v_loss = float(np.mean(v_losses))
 
+        # Update smoothed reward and track the best weights
+        if smoothed_reward is None:
+            smoothed_reward = mean_reward
+        else:
+            smoothed_reward = (1.0 - alpha) * smoothed_reward + alpha * mean_reward
+
+        is_new_best = False
+        if smoothed_reward > best_smoothed_reward:
+            best_smoothed_reward = smoothed_reward
+            # Deepcopy state dict from GPU 0
+            best_weights = {k: v.cpu().clone() for k, v in manager.models[0].state_dict().items()}
+            is_new_best = True
+
         elapsed_m = elapsed / 60.0
         duration_m = duration_seconds / 60.0
+        best_tag = " *" if is_new_best else ""
         print(f"Iter {iteration:03d} | Elapsed: {elapsed_m:5.1f}m / {duration_m:5.1f}m | "
-              f"FPS: {fps:,.0f} | Rew: {mean_reward:6.2f} | Policy Loss: {mean_pg_loss:7.4f} | Val Loss: {mean_v_loss:7.4f}", flush=True)
+              f"FPS: {fps:,.0f} | Rew: {mean_reward:6.2f} (Avg: {smoothed_reward:6.2f}) | "
+              f"LR: {current_lr:.1e} | Best: {best_smoothed_reward:6.2f}{best_tag}", flush=True)
 
     total_elapsed = time.time() - start_time
     total_m = total_elapsed / 60.0
     print("==================================================", flush=True)
     print(f"Training Complete! Total Time: {total_m:.1f}m ({total_elapsed:.1f}s) | Total Timesteps: {total_timesteps:,}", flush=True)
+
+    # Restore best checkpoint weights before ONNX export
+    if best_weights is not None:
+        print(f"Restoring best checkpoint weights (Peak Avg Rew: {best_smoothed_reward:.2f})...", flush=True)
+        manager.models[0].load_state_dict({k: v.to(manager.devices[0]) for k, v in best_weights.items()})
 
     # Format output ONNX filename with level1, date, time, duration
     now = datetime.now()
