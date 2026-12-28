@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import argparse
+import warnings
 from datetime import datetime
 import torch
 import torch.nn as nn
@@ -9,53 +10,79 @@ import torch.optim as optim
 import onnxruntime as ort
 import numpy as np
 
+# Suppress non-critical PyTorch warning messages
+warnings.filterwarnings("ignore")
+
 from ai_training.env import RagdollLevel1Env
 from ai_training.model import ActorCritic, export_to_onnx
 
-class MultiGPUParallelEnv:
+class DistributedMultiGPUManager:
     """
-    Parallel environment wrapper that distributes rollout environments evenly across
-    all available CUDA GPUs.
+    True Multi-GPU Manager that replicates environments and neural network models across
+    all GPUs. Runs rollouts, forward passes, backward passes, and PPO mini-batches
+    completely in parallel on each GPU with zero inter-GPU rollout transfer overhead.
     """
-    def __init__(self, num_envs=8192, devices=['cuda:0', 'cuda:1']):
+    def __init__(self, num_envs=32768, devices=['cuda:0', 'cuda:1'], lr=3e-4):
         self.devices = [torch.device(d) for d in devices]
         self.num_gpus = len(self.devices)
         self.num_envs = num_envs
         self.num_envs_per_gpu = num_envs // self.num_gpus
 
-        print(f"Initializing {num_envs} parallel environments across {self.num_gpus} GPU(s)...")
+        print(f"Initializing {num_envs:,} parallel environments across {self.num_gpus} GPU(s)...")
         self.envs = []
+        self.models = []
+        self.optimizers = []
+
+        # Create master template model to initialize identical starting weights
+        template_env = RagdollLevel1Env(num_envs=1, device='cpu')
+        self.obs_dim = template_env.obs_dim
+        self.act_dim = template_env.act_dim
+        master_model = ActorCritic(obs_dim=self.obs_dim, act_dim=self.act_dim, hidden_dim=256)
+
         for idx, dev in enumerate(self.devices):
             gpu_envs = self.num_envs_per_gpu + (self.num_envs % self.num_gpus if idx == 0 else 0)
-            print(f" -> GPU {idx} ({dev}): {gpu_envs} environments")
-            self.envs.append(RagdollLevel1Env(num_envs=gpu_envs, device=dev))
+            print(f" -> GPU {idx} ({dev}): {gpu_envs:,} environments & dedicated Neural Network Model")
+            env_inst = RagdollLevel1Env(num_envs=gpu_envs, device=dev)
+            self.envs.append(env_inst)
 
-        self.obs_dim = self.envs[0].obs_dim
-        self.act_dim = self.envs[0].act_dim
-        self.primary_device = self.devices[0]
+            model_inst = ActorCritic(obs_dim=self.obs_dim, act_dim=self.act_dim, hidden_dim=256).to(dev)
+            model_inst.load_state_dict(master_model.state_dict())
+            self.models.append(model_inst)
+
+            opt_inst = optim.Adam(model_inst.parameters(), lr=lr, eps=1e-5)
+            self.optimizers.append(opt_inst)
 
     def reset(self):
-        obss = [env.reset() for env in self.envs]
-        return torch.cat([obs.to(self.primary_device) for obs in obss], dim=0)
+        return [env.reset() for env in self.envs]
 
-    def step(self, actions):
-        # Split action tensor across GPUs
-        chunks = []
-        start_idx = 0
-        for env in self.envs:
-            end_idx = start_idx + env.num_envs
-            chunks.append(actions[start_idx:end_idx])
-            start_idx = end_idx
+    def sync_gradients_and_step(self, max_grad_norm=0.5):
+        """
+        Synchronizes gradients across all GPUs by averaging them, clips gradients,
+        and executes optimizer steps in parallel across all GPUs.
+        """
+        if self.num_gpus > 1:
+            # Aggregate gradients to primary device (cuda:0)
+            primary_dev = self.devices[0]
+            for p_idx, p_primary in enumerate(self.models[0].parameters()):
+                if p_primary.grad is None:
+                    continue
+                grad_sum = p_primary.grad.clone()
+                for g_idx in range(1, self.num_gpus):
+                    p_other = list(self.models[g_idx].parameters())[p_idx]
+                    if p_other.grad is not None:
+                        grad_sum += p_other.grad.to(primary_dev)
 
-        obss, rews, dones = [], [], []
-        for i, env in enumerate(self.envs):
-            act_i = chunks[i].to(self.devices[i])
-            o, r, d = env.step(act_i)
-            obss.append(o.to(self.primary_device))
-            rews.append(r.to(self.primary_device))
-            dones.append(d.to(self.primary_device))
+                avg_grad = grad_sum / self.num_gpus
+                p_primary.grad.copy_(avg_grad)
 
-        return torch.cat(obss, dim=0), torch.cat(rews, dim=0), torch.cat(dones, dim=0)
+                for g_idx in range(1, self.num_gpus):
+                    p_other = list(self.models[g_idx].parameters())[p_idx]
+                    if p_other.grad is not None:
+                        p_other.grad.copy_(avg_grad.to(self.devices[g_idx]))
+
+        for idx in range(self.num_gpus):
+            nn.utils.clip_grad_norm_(self.models[idx].parameters(), max_grad_norm)
+            self.optimizers[idx].step()
 
 
 def parse_args():
@@ -64,8 +91,8 @@ def parse_args():
                         help="Duration of training in minutes (positional argument)")
     parser.add_argument("--minutes", "-m", type=float, default=1.0,
                         help="Duration of training in minutes (flag argument, default: 1.0)")
-    parser.add_argument("--envs", type=int, default=8192,
-                        help="Number of total parallel environments across GPUs")
+    parser.add_argument("--envs", type=int, default=32768,
+                        help="Number of total parallel environments across GPUs (default: 32,768)")
     parser.add_argument("--gpus", type=str, default="all",
                         help="GPUs to use, e.g., 'all', '0', '1', or '0,1'")
     parser.add_argument("--lr", type=float, default=3e-4,
@@ -79,7 +106,7 @@ def parse_args():
 
 def compute_gae(rewards, dones, values, next_value, gamma=0.99, gae_lambda=0.95):
     """
-    Computes Generalized Advantage Estimation (GAE) across rollout.
+    Computes Generalized Advantage Estimation (GAE) across rollout on local GPU.
     """
     num_steps = len(rewards)
     advantages = torch.zeros_like(rewards)
@@ -120,41 +147,36 @@ def train():
     duration_seconds = duration_minutes * 60.0
 
     devices = get_target_devices(args.gpus)
-    primary_device_str = devices[0]
-    primary_device = torch.device(primary_device_str)
 
     print("==================================================")
-    print(f"Starting Level 1 Model Training")
+    print(f"Starting Level 1 Distributed Multi-GPU Training")
     print(f"Target Duration : {duration_minutes} minute(s) ({duration_seconds:.1f} seconds)")
     print(f"Target GPUs     : {devices}")
     for dev_str in devices:
         if 'cuda' in dev_str:
             idx = int(dev_str.split(':')[1])
             print(f" -> GPU {idx}        : {torch.cuda.get_device_name(idx)}")
-    print(f"Total Envs      : {args.envs}")
+    print(f"Total Envs      : {args.envs:,}")
     print("==================================================")
 
-    # Initialize environment across GPUs
-    env = MultiGPUParallelEnv(num_envs=args.envs, devices=devices)
-
-    model = ActorCritic(obs_dim=env.obs_dim, act_dim=env.act_dim, hidden_dim=256).to(primary_device)
-    optimizer = optim.Adam(model.parameters(), lr=args.lr, eps=1e-5)
+    # Initialize Distributed Multi-GPU Manager
+    manager = DistributedMultiGPUManager(num_envs=args.envs, devices=devices, lr=args.lr)
 
     num_steps = 64 # Rollout steps per update
     ppo_epochs = 4
-    mini_batch_size = 32768
+    mini_batch_size = 32768 # per GPU mini-batch
     clip_coef = 0.2
     ent_coef = 0.01
     vf_coef = 0.5
     max_grad_norm = 0.5
 
-    obs = env.reset()
+    obss = manager.reset()
 
     start_time = time.time()
     total_timesteps = 0
     iteration = 0
 
-    print("\nStarting PPO training loop...")
+    print("\nStarting Parallel PPO training loop...")
 
     while True:
         elapsed = time.time() - start_time
@@ -165,101 +187,132 @@ def train():
         iteration += 1
         iter_start = time.time()
 
-        # Storage buffers on primary GPU
-        num_envs = env.num_envs
-        obs_buffer = torch.zeros((num_steps, num_envs, env.obs_dim), device=primary_device)
-        actions_buffer = torch.zeros((num_steps, num_envs, env.act_dim), device=primary_device)
-        logprobs_buffer = torch.zeros((num_steps, num_envs), device=primary_device)
-        rewards_buffer = torch.zeros((num_steps, num_envs), device=primary_device)
-        dones_buffer = torch.zeros((num_steps, num_envs), device=primary_device, dtype=torch.bool)
-        values_buffer = torch.zeros((num_steps, num_envs), device=primary_device)
+        # Storage buffers per GPU (100% in local VRAM on each device)
+        obs_buffers = []
+        actions_buffers = []
+        logprobs_buffers = []
+        rewards_buffers = []
+        dones_buffers = []
+        values_buffers = []
 
-        # Rollout Collection
+        for idx, dev in enumerate(manager.devices):
+            n_env = manager.envs[idx].num_envs
+            obs_buffers.append(torch.zeros((num_steps, n_env, manager.obs_dim), device=dev))
+            actions_buffers.append(torch.zeros((num_steps, n_env, manager.act_dim), device=dev))
+            logprobs_buffers.append(torch.zeros((num_steps, n_env), device=dev))
+            rewards_buffers.append(torch.zeros((num_steps, n_env), device=dev))
+            dones_buffers.append(torch.zeros((num_steps, n_env), device=dev, dtype=torch.bool))
+            values_buffers.append(torch.zeros((num_steps, n_env), device=dev))
+
+        # Rollout Collection in Parallel across all GPUs
         for step in range(num_steps):
-            obs_buffer[step] = obs
+            actions = []
+            for idx, dev in enumerate(manager.devices):
+                obs_buffers[idx][step] = obss[idx]
+                with torch.no_grad():
+                    action, logprob, _, value = manager.models[idx].get_action_and_value(obss[idx])
+
+                actions_buffers[idx][step] = action
+                logprobs_buffers[idx][step] = logprob
+                values_buffers[idx][step] = value
+                actions.append(action)
+
+            # Step all environments in parallel
+            for idx, dev in enumerate(manager.devices):
+                o, r, d = manager.envs[idx].step(actions[idx])
+                obss[idx] = o
+                rewards_buffers[idx][step] = r
+                dones_buffers[idx][step] = d
+                total_timesteps += manager.envs[idx].num_envs
+
+        # GAE Advantage Computation on each GPU locally
+        b_obs_list, b_actions_list, b_logprobs_list, b_advantages_list, b_returns_list, b_values_list = [], [], [], [], [], []
+        mean_rewards_list = []
+
+        for idx, dev in enumerate(manager.devices):
             with torch.no_grad():
-                action, logprob, _, value = model.get_action_and_value(obs)
+                _, _, _, next_value = manager.models[idx].get_action_and_value(obss[idx])
 
-            actions_buffer[step] = action
-            logprobs_buffer[step] = logprob
-            values_buffer[step] = value
+            advs, rets = compute_gae(rewards_buffers[idx], dones_buffers[idx], values_buffers[idx], next_value)
 
-            obs, reward, done = env.step(action)
-            rewards_buffer[step] = reward
-            dones_buffer[step] = done
-            total_timesteps += num_envs
+            b_obs = obs_buffers[idx].reshape(-1, manager.obs_dim)
+            b_actions = actions_buffers[idx].reshape(-1, manager.act_dim)
+            b_logprobs = logprobs_buffers[idx].reshape(-1)
+            b_advantages = advs.reshape(-1)
+            b_returns = rets.reshape(-1)
+            b_values = values_buffers[idx].reshape(-1)
 
-        # Compute next value for GAE
-        with torch.no_grad():
-            _, _, _, next_value = model.get_action_and_value(obs)
+            # Normalize advantages locally
+            b_advantages = (b_advantages - b_advantages.mean()) / (b_advantages.std() + 1e-8)
 
-        # GAE Advantage Computation
-        advantages, returns = compute_gae(rewards_buffer, dones_buffer, values_buffer, next_value)
+            b_obs_list.append(b_obs)
+            b_actions_list.append(b_actions)
+            b_logprobs_list.append(b_logprobs)
+            b_advantages_list.append(b_advantages)
+            b_returns_list.append(b_returns)
+            b_values_list.append(b_values)
 
-        # Flatten buffers for mini-batch PPO update
-        b_obs = obs_buffer.reshape(-1, env.obs_dim)
-        b_actions = actions_buffer.reshape(-1, env.act_dim)
-        b_logprobs = logprobs_buffer.reshape(-1)
-        b_advantages = advantages.reshape(-1)
-        b_returns = returns.reshape(-1)
-        b_values = values_buffer.reshape(-1)
+            mean_rewards_list.append(rewards_buffers[idx].mean().item())
 
-        # Normalize advantages
-        b_advantages = (b_advantages - b_advantages.mean()) / (b_advantages.std() + 1e-8)
+        # Parallel PPO Update Loop with Synchronized Gradients
+        dataset_size = b_obs_list[0].shape[0]
+        num_batches = (dataset_size + mini_batch_size - 1) // mini_batch_size
+        pg_losses, v_losses = [], []
 
-        # PPO Update Loop
-        dataset_size = b_obs.shape[0]
-        inds = np.arange(dataset_size)
-        pg_losses, v_losses, entropy_losses = [], [], []
+        for m in manager.models:
+            m.train()
 
-        model.train()
         for epoch in range(ppo_epochs):
-            np.random.shuffle(inds)
-            for start_idx in range(0, dataset_size, mini_batch_size):
-                end_idx = start_idx + mini_batch_size
-                m_inds = inds[start_idx:end_idx]
+            inds_list = [np.random.permutation(dataset_size) for _ in range(manager.num_gpus)]
 
-                mb_obs = b_obs[m_inds]
-                mb_actions = b_actions[m_inds]
-                mb_logprobs = b_logprobs[m_inds]
-                mb_advantages = b_advantages[m_inds]
-                mb_returns = b_returns[m_inds]
-                mb_values = b_values[m_inds]
+            for b in range(num_batches):
+                for idx in range(manager.num_gpus):
+                    manager.optimizers[idx].zero_grad()
 
-                _, newlogprob, entropy, newvalue = model.get_action_and_value(mb_obs, mb_actions)
+                # Process mini-batches on each GPU in parallel
+                for idx in range(manager.num_gpus):
+                    m_inds = inds_list[idx][b * mini_batch_size : (b + 1) * mini_batch_size]
 
-                logratio = newlogprob - mb_logprobs
-                ratio = torch.exp(logratio)
+                    mb_obs = b_obs_list[idx][m_inds]
+                    mb_actions = b_actions_list[idx][m_inds]
+                    mb_logprobs = b_logprobs_list[idx][m_inds]
+                    mb_advantages = b_advantages_list[idx][m_inds]
+                    mb_returns = b_returns_list[idx][m_inds]
+                    mb_values = b_values_list[idx][m_inds]
 
-                # Policy Loss
-                pg_loss1 = -mb_advantages * ratio
-                pg_loss2 = -mb_advantages * torch.clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef)
-                pg_loss = torch.max(pg_loss1, pg_loss2).mean()
+                    _, newlogprob, entropy, newvalue = manager.models[idx].get_action_and_value(mb_obs, mb_actions)
 
-                # Value Loss
-                v_loss_unclipped = (newvalue - mb_returns) ** 2
-                v_clipped = mb_values + torch.clamp(newvalue - mb_values, -clip_coef, clip_coef)
-                v_loss_clipped = (v_clipped - mb_returns) ** 2
-                v_loss = 0.5 * torch.max(v_loss_unclipped, v_loss_clipped).mean()
+                    logratio = newlogprob - mb_logprobs
+                    ratio = torch.exp(logratio)
 
-                entropy_loss = entropy.mean()
+                    # Policy Loss
+                    pg_loss1 = -mb_advantages * ratio
+                    pg_loss2 = -mb_advantages * torch.clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef)
+                    pg_loss = torch.max(pg_loss1, pg_loss2).mean()
 
-                loss = pg_loss - ent_coef * entropy_loss + vf_coef * v_loss
+                    # Value Loss
+                    v_loss_unclipped = (newvalue - mb_returns) ** 2
+                    v_clipped = mb_values + torch.clamp(newvalue - mb_values, -clip_coef, clip_coef)
+                    v_loss_clipped = (v_clipped - mb_returns) ** 2
+                    v_loss = 0.5 * torch.max(v_loss_unclipped, v_loss_clipped).mean()
 
-                optimizer.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
-                optimizer.step()
+                    entropy_loss = entropy.mean()
 
-                pg_losses.append(pg_loss.item())
-                v_losses.append(v_loss.item())
-                entropy_losses.append(entropy_loss.item())
+                    loss = pg_loss - ent_coef * entropy_loss + vf_coef * v_loss
+                    loss.backward()
+
+                    if epoch == 0 and b == 0:
+                        pg_losses.append(pg_loss.item())
+                        v_losses.append(v_loss.item())
+
+                # Synchronize gradients across GPUs & step optimizers
+                manager.sync_gradients_and_step(max_grad_norm=max_grad_norm)
 
         iter_end = time.time()
-        fps = (num_steps * num_envs) / (iter_end - iter_start)
-        mean_reward = rewards_buffer.mean().item()
-        mean_pg_loss = np.mean(pg_losses)
-        mean_v_loss = np.mean(v_losses)
+        fps = (num_steps * manager.num_envs) / (iter_end - iter_start)
+        mean_reward = float(np.mean(mean_rewards_list))
+        mean_pg_loss = float(np.mean(pg_losses))
+        mean_v_loss = float(np.mean(v_losses))
 
         print(f"Iter {iteration:03d} | Elapsed: {elapsed:5.1f}s / {duration_seconds:5.1f}s | "
               f"FPS: {fps:,.0f} | Rew: {mean_reward:6.2f} | Policy Loss: {mean_pg_loss:7.4f} | Val Loss: {mean_v_loss:7.4f}")
@@ -277,13 +330,14 @@ def train():
     onnx_filename = f"level1_{timestamp_date}_{timestamp_time}_{duration_str}.onnx"
     onnx_filepath = os.path.join(os.path.dirname(__file__), onnx_filename)
 
+    # Export primary GPU model
     print(f"\nExporting trained model to ONNX: {onnx_filepath}")
-    export_to_onnx(model, onnx_filepath)
+    export_to_onnx(manager.models[0], onnx_filepath)
 
     # Validate exported ONNX model with ONNX Runtime
     print("Validating ONNX model with ONNX Runtime...")
     ort_session = ort.InferenceSession(onnx_filepath)
-    dummy_obs = np.random.randn(1, env.obs_dim).astype(np.float32)
+    dummy_obs = np.random.randn(1, manager.obs_dim).astype(np.float32)
     ort_inputs = {ort_session.get_inputs()[0].name: dummy_obs}
     ort_outputs = ort_session.run(None, ort_inputs)
 
