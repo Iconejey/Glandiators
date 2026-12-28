@@ -144,39 +144,80 @@ class RagdollLevel1Env:
         if n == 0:
             return self._get_obs(env_ids)
 
-        # 95% spawn standing directly on ground to master balance and stillness
-        # 5% spawn dropped from air (waist_y = 350..500) to maintain landing robustness
-        is_air_drop = torch.rand(n, device=self.device) < 0.05
+        # Diverse randomized spawn poses:
+        # Mode 0: Standing upright (30%)
+        # Mode 1: Lying on ground (face up or face down) (25%)
+        # Mode 2: Crouched / sitting on floor (20%)
+        # Mode 3: Tilted / Off-balance (15%)
+        # Mode 4: Airborne drop (10%)
+        mode_rand = torch.rand(n, device=self.device)
+        mode_standing = mode_rand < 0.30
+        mode_lying = (mode_rand >= 0.30) & (mode_rand < 0.55)
+        mode_crouch = (mode_rand >= 0.55) & (mode_rand < 0.75)
+        mode_tilted = (mode_rand >= 0.75) & (mode_rand < 0.90)
+        mode_air = mode_rand >= 0.90
 
         waist_x = 600.0 + torch.randn(n, device=self.device) * 10.0
         waist_y = torch.zeros(n, device=self.device, dtype=torch.float32)
+        waist_angle = torch.zeros(n, device=self.device, dtype=torch.float32)
+        rel_angles = torch.zeros((n, 10), device=self.device, dtype=torch.float32)
 
-        ground_mask = ~is_air_drop
-        if ground_mask.any():
-            waist_y[ground_mask] = 588.5 + torch.randn(ground_mask.sum(), device=self.device) * 2.0
-        if is_air_drop.any():
-            waist_y[is_air_drop] = torch.empty(is_air_drop.sum(), device=self.device).uniform_(250.0, 500.0)
+        # Mode 0: Standing upright with fight stance
+        if mode_standing.any():
+            k_st = mode_standing.sum()
+            waist_y[mode_standing] = 588.5 + torch.randn(k_st, device=self.device) * 2.0
+            waist_angle[mode_standing] = torch.randn(k_st, device=self.device) * 0.04
+            rel_angles[mode_standing, 0] = 0.08
+            rel_angles[mode_standing, 1] = -0.05
+            rel_angles[mode_standing, 2] = 0.45
+            rel_angles[mode_standing, 3] = -1.25
+            rel_angles[mode_standing, 4] = 0.45
+            rel_angles[mode_standing, 5] = -1.25
+
+        # Mode 1: Lying flat on ground (face up or face down)
+        if mode_lying.any():
+            k_ly = mode_lying.sum()
+            waist_y[mode_lying] = 650.0
+            face_up = torch.rand(k_ly, device=self.device) < 0.5
+            waist_angle[mode_lying] = torch.where(face_up, 1.57 + torch.randn(k_ly, device=self.device) * 0.1, -1.57 + torch.randn(k_ly, device=self.device) * 0.1)
+            rel_angles[mode_lying] = torch.randn((k_ly, 10), device=self.device) * 0.2
+
+        # Mode 2: Crouched on floor
+        if mode_crouch.any():
+            k_cr = mode_crouch.sum()
+            waist_y[mode_crouch] = 635.0
+            waist_angle[mode_crouch] = torch.randn(k_cr, device=self.device) * 0.05
+            rel_angles[mode_crouch, 0] = 0.20
+            rel_angles[mode_crouch, 6] = 1.10
+            rel_angles[mode_crouch, 7] = -1.40
+            rel_angles[mode_crouch, 8] = 1.10
+            rel_angles[mode_crouch, 9] = -1.40
+            rel_angles[mode_crouch, 2] = 0.45
+            rel_angles[mode_crouch, 3] = -1.25
+            rel_angles[mode_crouch, 4] = 0.45
+            rel_angles[mode_crouch, 5] = -1.25
+
+        # Mode 3: Tilted / Off-balance
+        if mode_tilted.any():
+            k_ti = mode_tilted.sum()
+            waist_y[mode_tilted] = 600.0 + torch.randn(k_ti, device=self.device) * 10.0
+            waist_angle[mode_tilted] = torch.empty(k_ti, device=self.device).uniform_(-0.6, 0.6)
+            rel_angles[mode_tilted, 0] = 0.08
+            rel_angles[mode_tilted, 2] = 0.45
+            rel_angles[mode_tilted, 3] = -1.25
+            rel_angles[mode_tilted, 4] = 0.45
+            rel_angles[mode_tilted, 5] = -1.25
+
+        # Mode 4: Airborne drop
+        if mode_air.any():
+            k_ai = mode_air.sum()
+            waist_y[mode_air] = torch.empty(k_ai, device=self.device).uniform_(250.0, 500.0)
+            waist_angle[mode_air] = torch.empty(k_ai, device=self.device).uniform_(-0.5, 0.5)
+            rel_angles[mode_air] = torch.randn((k_ai, 10), device=self.device) * 0.15
 
         self.pos[env_ids, 0, 0] = waist_x
         self.pos[env_ids, 0, 1] = waist_y
-
-        # Pelvis upright with tiny perturbation
-        waist_angle = torch.randn(n, device=self.device) * 0.03
         self.angle[env_ids, 0] = waist_angle
-
-        # Target standing pose with arms in fight stance
-        rel_angles = torch.zeros((n, 10), device=self.device, dtype=torch.float32)
-        rel_angles[:, 0] = 0.08  # spine: torso slightly forward
-        rel_angles[:, 1] = -0.05 # neck: head upright
-        rel_angles[:, 2] = 0.45  # front_shoulder: forward
-        rel_angles[:, 3] = -1.25 # front_elbow: bent
-        rel_angles[:, 4] = 0.45  # back_shoulder: forward
-        rel_angles[:, 5] = -1.25 # back_elbow: bent
-        rel_angles[:, 6] = 0.00  # front_hip
-        rel_angles[:, 7] = 0.00  # front_knee
-        rel_angles[:, 8] = 0.00  # back_hip
-        rel_angles[:, 9] = 0.00  # back_knee
-        rel_angles += torch.randn((n, 10), device=self.device) * 0.02
 
         # Analytical Forward Kinematics placement: 0.000 anchor error on spawn
         p_ids = self.parent_indices
@@ -196,13 +237,18 @@ class RagdollLevel1Env:
             self.pos[env_ids, c, 0] = wap_x - (cos_c * self.joint_anchors_child[k, 0] - sin_c * self.joint_anchors_child[k, 1])
             self.pos[env_ids, c, 1] = wap_y - (sin_c * self.joint_anchors_child[k, 0] + cos_c * self.joint_anchors_child[k, 1])
 
+        # Ground clamping: shift bodies above floor (ground_y = 680)
+        body_bottoms = self.pos[env_ids, :, 1] + self.body_bottom_offsets
+        max_penetration = torch.clamp((body_bottoms - self.ground_y).max(dim=-1).values, min=0.0)
+        self.pos[env_ids, :, 1] -= max_penetration.unsqueeze(-1)
+
         self.vel[env_ids] = torch.randn((n, self.num_bodies, 2), device=self.device) * 0.5
         self.ang_vel[env_ids] = torch.randn((n, self.num_bodies), device=self.device) * 0.02
         self.step_vel[env_ids] = 0.0
         self.step_ang_vel[env_ids] = 0.0
         self.prev_actions[env_ids] = 0.0
         self.step_count[env_ids] = 0
-        self.has_landed[env_ids] = ~is_air_drop
+        self.has_landed[env_ids] = ~mode_air
 
         return self._get_obs(env_ids)
 
@@ -361,17 +407,34 @@ class RagdollLevel1Env:
         f_foot_y = self.pos[:, 8, 1]
         b_foot_y = self.pos[:, 10, 1]
 
-        # 1. Foot ground contact: feet resting at y ≈ 657
+        # Stage 1: Progressive Standup Potential (broad, monotonic gradients from ground up)
+        # Ground level is 680.0. Waist standing target is ~588.5 (elevation ~91.5). Head standing target is ~515 (elevation ~165).
+        waist_height_above_ground = torch.clamp(self.ground_y - waist_y, min=0.0, max=95.0) / 91.5
+        head_height_above_ground = torch.clamp(self.ground_y - head_y, min=0.0, max=170.0) / 165.0
+        upright_waist_cos = torch.clamp(torch.cos(waist_angle), min=-0.5, max=1.0)
+        upright_torso_cos = torch.clamp(torch.cos(torso_angle), min=-0.5, max=1.0)
+
+        standup_progress_reward = (
+            waist_height_above_ground * 3.0 +
+            head_height_above_ground * 2.5 +
+            upright_waist_cos * 1.5 +
+            upright_torso_cos * 1.5
+        )
+
+        # Stage 2: Precision Stance & Stillness Gate (activates as the agent approaches standing upright)
+        is_standing_gate = torch.clamp((self.ground_y - waist_y - 45.0) / 40.0, min=0.0, max=1.0) * torch.clamp(torch.cos(waist_angle), min=0.0, max=1.0)
+
+        # 1. Target standing height precision (waist at y ≈ 588.5)
+        height_precision = torch.exp(- ((waist_y - 588.5) / 15.0) ** 2) * 3.0
+
+        # 2. Foot ground contact: feet resting at y ≈ 657
         f_foot_dist = torch.abs(f_foot_y - 657.0)
         b_foot_dist = torch.abs(b_foot_y - 657.0)
-        foot_contact_reward = torch.exp(- ((f_foot_dist + b_foot_dist) / 20.0) ** 2) * 3.0
+        foot_contact_reward = torch.exp(- ((f_foot_dist + b_foot_dist) / 20.0) ** 2) * 2.5
 
-        # 2. Standing height: waist at y ≈ 588.5
-        height_reward = torch.exp(- ((waist_y - 588.5) / 20.0) ** 2) * 3.0
-
-        # 3. Posture: pelvis upright (0.0), torso slightly forward (+0.10), head upright (0.0)
-        pelvis_upright_reward = torch.exp(- (waist_angle / 0.20) ** 2) * 2.0
-        torso_upright_reward = torch.exp(- ((torso_angle - 0.10) / 0.20) ** 2) * 2.0
+        # 3. Upright posture precision
+        pelvis_upright_reward = torch.exp(- (waist_angle / 0.20) ** 2) * 1.5
+        torso_upright_reward = torch.exp(- ((torso_angle - 0.10) / 0.20) ** 2) * 1.5
         head_upright_reward = torch.exp(- (head_angle / 0.25) ** 2) * 1.0
 
         # 4. Fight position arms: shoulders forward (~0.45), elbows bent (~ -1.25)
@@ -389,35 +452,40 @@ class RagdollLevel1Env:
             torch.exp(- ((b_shoulder_rel - 0.45) / 0.35) ** 2) +
             torch.exp(- ((f_elbow_rel + 1.25) / 0.35) ** 2) +
             torch.exp(- ((b_elbow_rel + 1.25) / 0.35) ** 2)
-        ) * 0.75
+        ) * 0.50
 
-        # 5. Stillness reward: reward near-zero linear speed
+        # 5. Stillness reward: reward near-zero linear speed when upright
         waist_speed = torch.norm(self.step_vel[:, 0], dim=1)
         stillness_reward = torch.exp(- (waist_speed / 1.5) ** 2) * 2.5
 
-        # 6. Strict anti-spinning penalty (penalize ALL rotation across all 11 bodies)
-        spin_penalty = torch.clamp(torch.sum(self.step_ang_vel ** 2, dim=1) * 10.0, max=8.0)
-
-        # 7. Strict anti-jumping penalty (penalize upward waist displacement ONLY when airborne)
-        is_airborne = (f_foot_y < 650.0) & (b_foot_y < 650.0)
-        upward_waist_vel = torch.clamp(-self.step_vel[:, 0, 1], min=0.0)
-        jump_penalty = torch.clamp((upward_waist_vel ** 2) * 1.0, max=5.0) * is_airborne.float()
-
-        # 8. Torque / energy penalty
-        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.20
-
-        # 9. Alive reward
-        alive_reward = 2.0
-
-        total_reward = (
-            alive_reward +
-            height_reward +
+        upright_precision_reward = is_standing_gate * (
+            height_precision +
             foot_contact_reward +
             pelvis_upright_reward +
             torso_upright_reward +
             head_upright_reward +
             arm_fight_posture +
-            stillness_reward -
+            stillness_reward
+        )
+
+        # 6. Anti-spinning penalty (penalize excessive rotation across all bodies)
+        spin_penalty = torch.clamp(torch.sum(self.step_ang_vel ** 2, dim=1) * 8.0, max=6.0)
+
+        # 7. Anti-jumping penalty (penalize waist upward flying velocity when airborne)
+        is_airborne = (f_foot_y < 650.0) & (b_foot_y < 650.0)
+        upward_waist_vel = torch.clamp(-self.step_vel[:, 0, 1], min=0.0)
+        jump_penalty = torch.clamp((upward_waist_vel ** 2) * 1.0, max=5.0) * is_airborne.float()
+
+        # 8. Torque / energy penalty
+        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.15
+
+        # 9. Alive reward
+        alive_reward = 1.5
+
+        total_reward = (
+            alive_reward +
+            standup_progress_reward +
+            upright_precision_reward -
             spin_penalty -
             jump_penalty -
             smoothness_penalty -
@@ -427,32 +495,19 @@ class RagdollLevel1Env:
         return total_reward
 
     def _compute_dones(self):
+        waist_x = self.pos[:, 0, 0]
         waist_y = self.pos[:, 0, 1]
-        torso_y = self.pos[:, 1, 1]
-        head_y = self.pos[:, 2, 1]
 
-        waist_ang = torch.atan2(torch.sin(self.angle[:, 0]), torch.cos(self.angle[:, 0]))
-        torso_ang = torch.atan2(torch.sin(self.angle[:, 1]), torch.cos(self.angle[:, 1]))
+        # 1. Out of bounds (horizontal bounds 250..950, extreme sky flight waist_y < 300)
+        out_of_bounds = (waist_x < 250.0) | (waist_x > 950.0) | (waist_y < 300.0)
 
-        f_foot_y = self.pos[:, 8, 1]
-        b_foot_y = self.pos[:, 10, 1]
+        # 2. Violent uncontrolled spinning (> 0.7 rad/frame ≈ 42 rad/s)
+        violent_spinning = (torch.abs(self.step_ang_vel[:, 0]) > 0.70) | (torch.abs(self.step_ang_vel[:, 1]) > 0.70)
 
-        # 1. Fall or collapse onto ground (standing waist is 588.5, ground is 680)
-        collapse = (waist_y > 635.0) | (torso_y > 645.0) | (head_y > 630.0)
-
-        # 2. Extreme tilt / tipping over (> 48 degrees)
-        tilt = (torch.abs(waist_ang) > 0.85) | (torch.abs(torso_ang) > 0.85)
-
-        # 3. Jumping off the ground (only active once landed or if spawned on floor)
-        jumping = self.has_landed & (waist_y < 540.0) & (f_foot_y < 645.0) & (b_foot_y < 645.0)
-
-        # 4. Violent spinning (> 0.3 rad/frame ≈ 18 rad/s)
-        spinning = (torch.abs(self.step_ang_vel[:, 0]) > 0.30) | (torch.abs(self.step_ang_vel[:, 1]) > 0.30)
-
-        # 5. Max episode duration reached
+        # 3. Max episode duration reached
         max_reached = self.step_count >= self.max_steps
 
-        return collapse | tilt | jumping | spinning | max_reached
+        return out_of_bounds | violent_spinning | max_reached
 
     def _get_obs(self, env_ids):
         n = len(env_ids)

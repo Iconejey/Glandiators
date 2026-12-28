@@ -353,12 +353,12 @@ def train():
         elapsed_m = elapsed / 60.0
         duration_m = duration_seconds / 60.0
         print(f"Iter {iteration:03d} | Elapsed: {elapsed_m:5.1f}m / {duration_m:5.1f}m | "
-              f"FPS: {fps:,.0f} | Rew: {mean_reward:6.2f} | Policy Loss: {mean_pg_loss:7.4f} | Val Loss: {mean_v_loss:7.4f}")
+              f"FPS: {fps:,.0f} | Rew: {mean_reward:6.2f} | Policy Loss: {mean_pg_loss:7.4f} | Val Loss: {mean_v_loss:7.4f}", flush=True)
 
     total_elapsed = time.time() - start_time
     total_m = total_elapsed / 60.0
-    print("==================================================")
-    print(f"Training Complete! Total Time: {total_m:.1f}m ({total_elapsed:.1f}s) | Total Timesteps: {total_timesteps:,}")
+    print("==================================================", flush=True)
+    print(f"Training Complete! Total Time: {total_m:.1f}m ({total_elapsed:.1f}s) | Total Timesteps: {total_timesteps:,}", flush=True)
 
     # Format output ONNX filename with level1, date, time, duration
     now = datetime.now()
