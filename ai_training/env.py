@@ -3,7 +3,8 @@ import torch
 class RagdollLevel1Env:
     """
     High-Performance GPU-Vectorized 2D Physics Environment for Level 1 (Standing).
-    Simulates 11 bodies, 10 revolute joints, joint limits, gravity, and ground contact.
+    Enforces upright stance, foot ground contact, fight position posture for arms,
+    and strict penalties to eliminate spinning and flying exploits.
     """
     def __init__(self, num_envs=4096, device='cuda'):
         self.num_envs = num_envs
@@ -114,14 +115,14 @@ class RagdollLevel1Env:
             return self._get_obs(env_ids)
 
         waist_x = 600.0 + torch.randn(n, device=self.device) * 20.0
-        waist_y = 250.0 + torch.rand(n, device=self.device) * 300.0
+        waist_y = 250.0 + torch.rand(n, device=self.device) * 250.0
         waist_pos = torch.stack([waist_x, waist_y], dim=1)
 
-        rand_angles = (torch.rand((n, self.num_bodies), device=self.device) - 0.5) * 0.5
+        rand_angles = (torch.rand((n, self.num_bodies), device=self.device) - 0.5) * 0.4
         
         self.angle[env_ids] = rand_angles
-        self.vel[env_ids] = torch.randn((n, self.num_bodies, 2), device=self.device) * 5.0
-        self.ang_vel[env_ids] = torch.randn((n, self.num_bodies), device=self.device) * 0.2
+        self.vel[env_ids] = torch.randn((n, self.num_bodies, 2), device=self.device) * 3.0
+        self.ang_vel[env_ids] = torch.randn((n, self.num_bodies), device=self.device) * 0.1
         self.step_count[env_ids] = 0
 
         for i in range(self.num_bodies):
@@ -243,26 +244,84 @@ class RagdollLevel1Env:
         torso_y = self.pos[:, 1, 1]
         head_y = self.pos[:, 2, 1]
         
-        waist_angle = self.angle[:, 0]
-        torso_angle = self.angle[:, 1]
+        waist_angle = torch.atan2(torch.sin(self.angle[:, 0]), torch.cos(self.angle[:, 0]))
+        torso_angle = torch.atan2(torch.sin(self.angle[:, 1]), torch.cos(self.angle[:, 1]))
 
+        # Ground level & foot positions (front lower leg body 8, back lower leg body 10)
+        f_foot_y = self.pos[:, 8, 1]
+        b_foot_y = self.pos[:, 10, 1]
+
+        # 1. Feet Ground Contact Factor: 1.0 when feet are at ground y=650..670, 0 when airborne
+        f_foot_dist = torch.abs(f_foot_y - 655.0)
+        b_foot_dist = torch.abs(b_foot_y - 655.0)
+        foot_contact_ratio = torch.clamp(1.0 - (f_foot_dist + b_foot_dist) / 160.0, min=0.0, max=1.0)
+
+        # 2. Height Reward: Waist at standing height ~250 (conditioned on foot ground contact)
         height_above_ground = self.ground_y - waist_y
-        target_height = 430.0
+        target_height = 430.0 # 680 - 250
+        base_height_reward = torch.exp(-((height_above_ground - target_height) / 70.0) ** 2) * 4.0
+        height_reward = base_height_reward * (0.2 + 0.8 * foot_contact_ratio)
 
-        height_reward = torch.exp(-((height_above_ground - target_height) / 100.0) ** 2) * 5.0
-        upright_reward = (torch.cos(waist_angle) + torch.cos(torso_angle)) * 2.0
-        posture_reward = torch.clamp((waist_y - head_y) / 70.0, -1.0, 2.0) * 2.0
+        # 3. Pelvis & Torso Upright Alignment: Pelvis upright (waist angle ~ 0.0), Torso slightly forward (~ 0.1 rad)
+        pelvis_upright_reward = torch.exp(- (waist_angle / 0.25) ** 2) * 2.0
+        torso_upright_reward = torch.exp(- ((torso_angle - 0.1) / 0.25) ** 2) * 2.0
+
+        # 4. Fight Position Arms Posture:
+        # Front/Back shoulders slightly forward (~ 0.5 rad)
+        # Front/Back elbows bent in fight stance (~ -1.2 rad)
+        p_ang = self.angle[:, self.parent_indices]
+        c_ang = self.angle[:, self.child_indices]
+        rel_angles = torch.atan2(torch.sin(c_ang - p_ang), torch.cos(c_ang - p_ang))
+
+        f_shoulder_rel = rel_angles[:, 2] # front_shoulder
+        f_elbow_rel    = rel_angles[:, 3] # front_elbow
+        b_shoulder_rel = rel_angles[:, 4] # back_shoulder
+        b_elbow_rel    = rel_angles[:, 5] # back_elbow
+
+        arm_fight_posture = (
+            torch.exp(- ((f_shoulder_rel - 0.5) / 0.4) ** 2) +
+            torch.exp(- ((b_shoulder_rel - 0.5) / 0.4) ** 2) +
+            torch.exp(- ((f_elbow_rel + 1.2) / 0.4) ** 2) +
+            torch.exp(- ((b_elbow_rel + 1.2) / 0.4) ** 2)
+        ) * 0.75
+
+        # 5. Anti-Spinning Penalty (Heavy penalty on any rapid body rotation)
+        spin_penalty = torch.sum(self.ang_vel ** 2, dim=1) * 0.05
+
+        # 6. Stillness / Velocity Penalty (Encourage standing still without jittering/drifting)
+        waist_vel_penalty = torch.norm(self.vel[:, 0], dim=1) * 0.01 + torch.norm(self.vel[:, 1], dim=1) * 0.005
+
+        # 7. Energy / Torque Penalty
+        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.1
+
+        # 8. Alive Reward
         alive_reward = 1.0
-        torque_penalty = torch.mean(actions ** 2, dim=1) * 0.2
-        waist_vel_penalty = torch.norm(self.vel[:, 0], dim=1) * 0.005
 
-        return height_reward + upright_reward + posture_reward + alive_reward - torque_penalty - waist_vel_penalty
+        total_reward = (
+            height_reward +
+            pelvis_upright_reward +
+            torso_upright_reward +
+            arm_fight_posture +
+            alive_reward -
+            spin_penalty -
+            waist_vel_penalty -
+            torque_penalty
+        )
+
+        return total_reward
 
     def _compute_dones(self):
         waist_y = self.pos[:, 0, 1]
+        waist_ang_vel = torch.abs(self.ang_vel[:, 0])
+        torso_ang_vel = torch.abs(self.ang_vel[:, 1])
+
+        # Done if waist touches ground (y > 640), airborne exploit (y < 180), wild spinning (> 8.0 rad/s), or max steps reached
         too_low = waist_y > 640.0
+        airborne = waist_y < 180.0
+        spinning = (waist_ang_vel > 8.0) | (torso_ang_vel > 8.0)
         max_reached = self.step_count >= self.max_steps
-        return too_low | max_reached
+
+        return too_low | airborne | spinning | max_reached
 
     def _get_obs(self, env_ids):
         cmds = torch.zeros((len(env_ids), 5), device=self.device, dtype=torch.float32)
