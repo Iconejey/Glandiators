@@ -15,7 +15,8 @@
 	"scripts": {
 		"start": "node server.js",
 		"prod": "pm2 start server.js --name glanduators",
-		"logs": "pm2 logs glanduators --raw"
+		"logs": "pm2 logs glanduators --raw",
+		"train:lvl1": "PYTHONPATH=. ./ai_training/venv/bin/python ai_training/train.py"
 	},
 	"repository": {
 		"type": "git",
