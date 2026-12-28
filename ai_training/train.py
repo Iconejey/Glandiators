@@ -12,16 +12,62 @@ import numpy as np
 from ai_training.env import RagdollLevel1Env
 from ai_training.model import ActorCritic, export_to_onnx
 
+class MultiGPUParallelEnv:
+    """
+    Parallel environment wrapper that distributes rollout environments evenly across
+    all available CUDA GPUs.
+    """
+    def __init__(self, num_envs=8192, devices=['cuda:0', 'cuda:1']):
+        self.devices = [torch.device(d) for d in devices]
+        self.num_gpus = len(self.devices)
+        self.num_envs = num_envs
+        self.num_envs_per_gpu = num_envs // self.num_gpus
+
+        print(f"Initializing {num_envs} parallel environments across {self.num_gpus} GPU(s)...")
+        self.envs = []
+        for idx, dev in enumerate(self.devices):
+            gpu_envs = self.num_envs_per_gpu + (self.num_envs % self.num_gpus if idx == 0 else 0)
+            print(f" -> GPU {idx} ({dev}): {gpu_envs} environments")
+            self.envs.append(RagdollLevel1Env(num_envs=gpu_envs, device=dev))
+
+        self.obs_dim = self.envs[0].obs_dim
+        self.act_dim = self.envs[0].act_dim
+        self.primary_device = self.devices[0]
+
+    def reset(self):
+        obss = [env.reset() for env in self.envs]
+        return torch.cat([obs.to(self.primary_device) for obs in obss], dim=0)
+
+    def step(self, actions):
+        # Split action tensor across GPUs
+        chunks = []
+        start_idx = 0
+        for env in self.envs:
+            end_idx = start_idx + env.num_envs
+            chunks.append(actions[start_idx:end_idx])
+            start_idx = end_idx
+
+        obss, rews, dones = [], [], []
+        for i, env in enumerate(self.envs):
+            act_i = chunks[i].to(self.devices[i])
+            o, r, d = env.step(act_i)
+            obss.append(o.to(self.primary_device))
+            rews.append(r.to(self.primary_device))
+            dones.append(d.to(self.primary_device))
+
+        return torch.cat(obss, dim=0), torch.cat(rews, dim=0), torch.cat(dones, dim=0)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Train Level 1 Standing Model for Glandiators.")
     parser.add_argument("minutes_pos", type=float, nargs="?", default=None,
                         help="Duration of training in minutes (positional argument)")
     parser.add_argument("--minutes", "-m", type=float, default=1.0,
                         help="Duration of training in minutes (flag argument, default: 1.0)")
-    parser.add_argument("--envs", type=int, default=4096,
-                        help="Number of parallel GPU environments")
-    parser.add_argument("--device", type=str, default="cuda",
-                        help="Device to train on (e.g. cuda, cuda:0, cuda:1)")
+    parser.add_argument("--envs", type=int, default=8192,
+                        help="Number of total parallel environments across GPUs")
+    parser.add_argument("--gpus", type=str, default="all",
+                        help="GPUs to use, e.g., 'all', '0', '1', or '0,1'")
     parser.add_argument("--lr", type=float, default=3e-4,
                         help="Learning rate")
     args = parser.parse_args()
@@ -54,28 +100,44 @@ def compute_gae(rewards, dones, values, next_value, gamma=0.99, gae_lambda=0.95)
     returns = advantages + values
     return advantages, returns
 
+def get_target_devices(gpus_arg):
+    if not torch.cuda.is_available():
+        return ['cpu']
+
+    gpu_count = torch.cuda.device_count()
+    if gpus_arg == 'all':
+        return [f'cuda:{i}' for i in range(gpu_count)]
+    else:
+        ids = [int(x.strip()) for x in gpus_arg.split(',') if x.strip().isdigit()]
+        valid_ids = [i for i in ids if 0 <= i < gpu_count]
+        if not valid_ids:
+            valid_ids = [0]
+        return [f'cuda:{i}' for i in valid_ids]
+
 def train():
     args = parse_args()
     duration_minutes = args.minutes
     duration_seconds = duration_minutes * 60.0
 
-    device_str = args.device if torch.cuda.is_available() else "cpu"
-    device = torch.device(device_str)
+    devices = get_target_devices(args.gpus)
+    primary_device_str = devices[0]
+    primary_device = torch.device(primary_device_str)
 
     print("==================================================")
     print(f"Starting Level 1 Model Training")
     print(f"Target Duration : {duration_minutes} minute(s) ({duration_seconds:.1f} seconds)")
-    print(f"Device          : {device_str}")
-    if torch.cuda.is_available():
-        print(f"GPU Name        : {torch.cuda.get_device_name(0)}")
-    print(f"Parallel Envs   : {args.envs}")
+    print(f"Target GPUs     : {devices}")
+    for dev_str in devices:
+        if 'cuda' in dev_str:
+            idx = int(dev_str.split(':')[1])
+            print(f" -> GPU {idx}        : {torch.cuda.get_device_name(idx)}")
+    print(f"Total Envs      : {args.envs}")
     print("==================================================")
 
-    # Initialize environment and model
-    num_envs = args.envs
-    env = RagdollLevel1Env(num_envs=num_envs, device=device_str)
+    # Initialize environment across GPUs
+    env = MultiGPUParallelEnv(num_envs=args.envs, devices=devices)
 
-    model = ActorCritic(obs_dim=env.obs_dim, act_dim=env.act_dim, hidden_dim=256).to(device)
+    model = ActorCritic(obs_dim=env.obs_dim, act_dim=env.act_dim, hidden_dim=256).to(primary_device)
     optimizer = optim.Adam(model.parameters(), lr=args.lr, eps=1e-5)
 
     num_steps = 64 # Rollout steps per update
@@ -103,13 +165,14 @@ def train():
         iteration += 1
         iter_start = time.time()
 
-        # Storage buffers
-        obs_buffer = torch.zeros((num_steps, num_envs, env.obs_dim), device=device)
-        actions_buffer = torch.zeros((num_steps, num_envs, env.act_dim), device=device)
-        logprobs_buffer = torch.zeros((num_steps, num_envs), device=device)
-        rewards_buffer = torch.zeros((num_steps, num_envs), device=device)
-        dones_buffer = torch.zeros((num_steps, num_envs), device=device, dtype=torch.bool)
-        values_buffer = torch.zeros((num_steps, num_envs), device=device)
+        # Storage buffers on primary GPU
+        num_envs = env.num_envs
+        obs_buffer = torch.zeros((num_steps, num_envs, env.obs_dim), device=primary_device)
+        actions_buffer = torch.zeros((num_steps, num_envs, env.act_dim), device=primary_device)
+        logprobs_buffer = torch.zeros((num_steps, num_envs), device=primary_device)
+        rewards_buffer = torch.zeros((num_steps, num_envs), device=primary_device)
+        dones_buffer = torch.zeros((num_steps, num_envs), device=primary_device, dtype=torch.bool)
+        values_buffer = torch.zeros((num_steps, num_envs), device=primary_device)
 
         # Rollout Collection
         for step in range(num_steps):
