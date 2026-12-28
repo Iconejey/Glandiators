@@ -80,7 +80,10 @@ async function updateNN(sim) {
 			const tensor = new ort.Tensor('float32', obs, [1, 41]);
 			const results = await nn_session.run({ obs: tensor });
 			const action_data = results.action.data;
-			for (let i = 0; i < 10; i++) latest_actions[i] = action_data[i];
+			for (let i = 0; i < 10; i++) {
+				// Low-pass EMA filter (0.7 prev + 0.3 new) matching training to eliminate jitter
+				latest_actions[i] = latest_actions[i] * 0.7 + action_data[i] * 0.3;
+			}
 		}
 	} catch (err) {
 		console.error('NN Inference error:', err);
@@ -227,7 +230,7 @@ function createSimulation() {
 
 		for (let i = 0; i < low_level_joints.length; i++) {
 			const j = low_level_joints[i];
-			const torque = (latest_actions[i] * j.max_torque) / 5000.0;
+			const torque = (latest_actions[i] * j.max_torque) / 20000.0;
 			const parent_b = fighter_bodies[j.parent];
 			const child_b = fighter_bodies[j.child];
 			if (parent_b) parent_b.torque += torque;

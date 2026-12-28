@@ -30,11 +30,11 @@ class RagdollLevel1Env:
         ], device=self.device, dtype=torch.float32)
 
         inertia = torch.tensor([
-            312.3, 948.7, 79.5,
-            136.3, 50.5,
-            136.3, 50.5,
-            265.2, 202.2,
-            265.2, 202.2
+            624.6, 1897.4, 159.0,
+            155.6, 101.0,
+            155.6, 101.0,
+            323.4, 213.5,
+            323.4, 213.5
         ], device=self.device, dtype=torch.float32)
 
         self.mass = masses.unsqueeze(0) # (1, 11)
@@ -214,24 +214,32 @@ class RagdollLevel1Env:
         p_expand = p_ids.unsqueeze(0).expand(self.num_envs, -1)
         c_expand = c_ids.unsqueeze(0).expand(self.num_envs, -1)
 
-        # Exact Matter.js torque acceleration: (action * max_torque / 5000) * (1000/60)^2
-        # Divided across sub_steps
-        torque_per_sub = (actions * self.max_torques.unsqueeze(0) / 5000.0) * (277.7778 / self.sub_steps)
+        # 1. Action smoothing with low-pass EMA filter (0.7 prev + 0.3 new) matching server.js
+        action_diff = actions - self.prev_actions
+        smoothness_penalty = torch.mean(action_diff ** 2, dim=1) * 1.5
+        smoothed_actions = self.prev_actions * 0.7 + actions * 0.3
+        self.prev_actions = smoothed_actions.clone()
+
+        # 2. Exact Matter.js joint torque delta:
+        # In Matter.js: angularVelocity = (angularVelocity * 0.99) + (torque / inertia) * 277.7778
+        # where torque = (action * max_torque) / 20000.0
+        torques = (smoothed_actions * self.max_torques.unsqueeze(0)) / 20000.0
+        delta_ang_vel = torques * 277.7778
+
+        # Matter.js frictionAir = 0.01 per frame applied to angular velocity
+        self.ang_vel = self.ang_vel * 0.99
+        self.ang_vel.scatter_add_(1, p_expand, delta_ang_vel * self.inv_inertia[:, p_ids])
+        self.ang_vel.scatter_add_(1, c_expand, -delta_ang_vel * self.inv_inertia[:, c_ids])
 
         pos_start = self.pos.clone()
         angle_start = self.angle.clone()
 
         for _ in range(self.sub_steps):
-            # 1. Gravity & Air Damping
+            # 1. Gravity & Air Damping on linear velocity
             self.vel[:, :, 1] += self.gravity * dt_s
             self.vel *= (1.0 - self.air_damping * dt_s)
-            self.ang_vel *= (1.0 - self.air_damping * dt_s)
 
-            # 2. Torques applied to parent & child
-            self.ang_vel.scatter_add_(1, p_expand, torque_per_sub * self.inv_inertia[:, p_ids])
-            self.ang_vel.scatter_add_(1, c_expand, -torque_per_sub * self.inv_inertia[:, c_ids])
-
-            # 3. Vectorized Joint Constraint Solve
+            # 2. Vectorized Joint Constraint Solve
             p_pos = self.pos[:, p_ids]
             c_pos = self.pos[:, c_ids]
             p_ang = self.angle[:, p_ids]
@@ -282,7 +290,7 @@ class RagdollLevel1Env:
             self.pos[:, p_ids, 0] += err_x * 0.35
             self.pos[:, p_ids, 1] += err_y * 0.35
 
-            # 4. Exact Matter.js Joint Limits Projection
+            # 3. Exact Matter.js Joint Limits Projection
             rel_angles = torch.atan2(torch.sin(c_ang - p_ang), torch.cos(c_ang - p_ang))
             min_a = self.joint_limits[:, 0].unsqueeze(0)
             max_a = self.joint_limits[:, 1].unsqueeze(0)
@@ -297,7 +305,7 @@ class RagdollLevel1Env:
                 self.ang_vel[:, c] = torch.where(low_viol[:, k] & (self.ang_vel[:, c] < self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
                 self.ang_vel[:, c] = torch.where(high_viol[:, k] & (self.ang_vel[:, c] > self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
 
-            # 5. Exact Ground Contact with Body Bottom Offsets (Matter.js restitution = 0)
+            # 4. Exact Ground Contact with Body Bottom Offsets (Matter.js restitution = 0)
             body_bottom_y = self.pos[:, :, 1] + self.body_bottom_offsets
             penetration = body_bottom_y - self.ground_y
             in_ground = penetration > 0.0
@@ -315,9 +323,9 @@ class RagdollLevel1Env:
             self.vel = torch.clamp(self.vel, -1500.0, 1500.0)
             self.ang_vel = torch.clamp(self.ang_vel, -40.0, 40.0)
 
-            # 6. Integration
+            # 5. Integration: linear uses dt_s, angular distributes per-frame delta across sub_steps
             self.pos += self.vel * dt_s
-            self.angle += self.ang_vel * dt_s
+            self.angle += self.ang_vel / self.sub_steps
 
         # Per-frame displacements matching Matter.js velocity scale
         self.step_vel = self.pos - pos_start
@@ -330,11 +338,7 @@ class RagdollLevel1Env:
         grounded_now = (f_foot_y >= 650.0) | (b_foot_y >= 650.0)
         self.has_landed = self.has_landed | grounded_now
 
-        action_diff = actions - self.prev_actions
-        smoothness_penalty = torch.mean(action_diff ** 2, dim=1) * 0.6
-        self.prev_actions = actions.clone()
-
-        reward = self._compute_reward(actions, smoothness_penalty)
+        reward = self._compute_reward(smoothed_actions, smoothness_penalty)
         dones = self._compute_dones()
 
         if dones.any():
