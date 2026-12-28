@@ -144,9 +144,9 @@ class RagdollLevel1Env:
         if n == 0:
             return self._get_obs(env_ids)
 
-        # 80% spawn standing directly on ground to master balance and stillness
-        # 20% spawn dropped from air (waist_y = 250..500) to master landing without spinning
-        is_air_drop = torch.rand(n, device=self.device) < 0.20
+        # 95% spawn standing directly on ground to master balance and stillness
+        # 5% spawn dropped from air (waist_y = 350..500) to maintain landing robustness
+        is_air_drop = torch.rand(n, device=self.device) < 0.05
 
         waist_x = 600.0 + torch.randn(n, device=self.device) * 10.0
         waist_y = torch.zeros(n, device=self.device, dtype=torch.float32)
@@ -297,17 +297,19 @@ class RagdollLevel1Env:
                 self.ang_vel[:, c] = torch.where(low_viol[:, k] & (self.ang_vel[:, c] < self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
                 self.ang_vel[:, c] = torch.where(high_viol[:, k] & (self.ang_vel[:, c] > self.ang_vel[:, p]), self.ang_vel[:, p], self.ang_vel[:, c])
 
-            # 5. Exact Ground Contact with Body Bottom Offsets
+            # 5. Exact Ground Contact with Body Bottom Offsets (Matter.js restitution = 0)
             body_bottom_y = self.pos[:, :, 1] + self.body_bottom_offsets
             penetration = body_bottom_y - self.ground_y
             in_ground = penetration > 0.0
             depth = torch.clamp(penetration, min=0.0)
+            in_g = in_ground.float()
 
-            n_force = torch.clamp(self.ground_stiffness * depth - self.ground_damping * self.vel[:, :, 1], min=0.0, max=60000.0)
-            self.vel[:, :, 1] -= (n_force * self.inv_mass) * dt_s * in_ground.float()
-            self.pos[:, :, 1] -= depth * 0.6 * in_ground.float()
-            friction_factor = min(self.ground_friction * 15.0 * dt_s, 1.0)
-            self.vel[:, :, 0] *= (1.0 - friction_factor * in_ground.float())
+            # Completely resolve penetration (zero restitution, solid floor)
+            self.pos[:, :, 1] -= depth * in_g
+            downward = (self.vel[:, :, 1] > 0.0).float()
+            self.vel[:, :, 1] = self.vel[:, :, 1] * (1.0 - in_g * downward)
+            friction_factor = min(self.ground_friction * 30.0 * dt_s, 0.9)
+            self.vel[:, :, 0] *= (1.0 - friction_factor * in_g)
 
             # Numerical velocity clamping
             self.vel = torch.clamp(self.vel, -1500.0, 1500.0)
@@ -390,11 +392,12 @@ class RagdollLevel1Env:
         stillness_reward = torch.exp(- (waist_speed / 1.5) ** 2) * 2.5
 
         # 6. Strict anti-spinning penalty (penalize ALL rotation across all 11 bodies)
-        spin_penalty = torch.sum(self.step_ang_vel ** 2, dim=1) * 15.0
+        spin_penalty = torch.clamp(torch.sum(self.step_ang_vel ** 2, dim=1) * 10.0, max=8.0)
 
-        # 7. Strict anti-jumping penalty (penalize upward waist displacement)
+        # 7. Strict anti-jumping penalty (penalize upward waist displacement ONLY when airborne)
+        is_airborne = (f_foot_y < 650.0) & (b_foot_y < 650.0)
         upward_waist_vel = torch.clamp(-self.step_vel[:, 0, 1], min=0.0)
-        jump_penalty = (upward_waist_vel ** 2) * 1.0
+        jump_penalty = torch.clamp((upward_waist_vel ** 2) * 1.0, max=5.0) * is_airborne.float()
 
         # 8. Torque / energy penalty
         torque_penalty = torch.mean(actions ** 2, dim=1) * 0.20

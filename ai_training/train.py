@@ -7,6 +7,7 @@ import warnings
 from datetime import datetime
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 import onnxruntime as ort
 import numpy as np
@@ -328,11 +329,8 @@ def train():
                     pg_loss2 = -mb_advantages * torch.clamp(ratio, 1.0 - clip_coef, 1.0 + clip_coef)
                     pg_loss = torch.max(pg_loss1, pg_loss2).mean()
 
-                    # Value Loss
-                    v_loss_unclipped = (newvalue - mb_returns) ** 2
-                    v_clipped = mb_values + torch.clamp(newvalue - mb_values, -clip_coef, clip_coef)
-                    v_loss_clipped = (v_clipped - mb_returns) ** 2
-                    v_loss = 0.5 * torch.max(v_loss_unclipped, v_loss_clipped).mean()
+                    # Smooth L1 Value Loss (Huber loss: robust against scale when undiscounted returns are large)
+                    v_loss = F.smooth_l1_loss(newvalue, mb_returns)
 
                     entropy_loss = entropy.mean()
 
