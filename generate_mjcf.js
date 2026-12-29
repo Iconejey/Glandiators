@@ -89,7 +89,7 @@ ${generateGeoms(childName, childPart)}${generateBodyXml(childName)}
   <option gravity="0 0 -9.81" timestep="0.004"/>
   <default>
     <geom contype="1" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.01 1" solimp="0.9 0.95 0.001"/>
-    <joint limited="true" damping="1.2" armature="0.01" stiffness="0"/>
+    <joint limited="true" damping="0.08" armature="0.005" stiffness="0"/>
     <position kp="150" kv="15"/>
   </default>
   <worldbody>

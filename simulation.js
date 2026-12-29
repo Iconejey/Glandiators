@@ -23,6 +23,7 @@ export class MujocoSimulation {
 		this.grabTarget = null;
 		this.prevGrabPos = null;
 
+		this.isModelEnabled = false;
 		this.orderedJoints = ['neck', 'spine', 'front_shoulder', 'front_elbow', 'back_shoulder', 'back_elbow', 'front_hip', 'front_knee', 'back_hip', 'back_knee'];
 	}
 
@@ -93,7 +94,7 @@ export class MujocoSimulation {
 
 			const actId = this.actuatorIds[jname];
 			if (actId >= 0) {
-				this.data.ctrl[actId] = val;
+				this.data.ctrl[actId] = this.isModelEnabled ? val : 0.0;
 			}
 		}
 
@@ -101,7 +102,22 @@ export class MujocoSimulation {
 		this.grabTarget = null;
 		this.prevGrabPos = null;
 
+		this.setModelEnabled(this.isModelEnabled);
 		this.mujoco.mj_forward(this.model, this.data);
+	}
+
+	setModelEnabled(enabled) {
+		this.isModelEnabled = !!enabled;
+		if (this.model && this.mujoco) {
+			if (!this.isModelEnabled) {
+				this.model.opt.disableflags |= this.mujoco.mjtDisableBit.mjDSBL_ACTUATION.value;
+				if (this.data && this.data.ctrl) {
+					this.data.ctrl.fill(0);
+				}
+			} else {
+				this.model.opt.disableflags &= ~this.mujoco.mjtDisableBit.mjDSBL_ACTUATION.value;
+			}
+		}
 	}
 
 	grab(partName, x, y) {
@@ -155,38 +171,38 @@ export class MujocoSimulation {
 	step() {
 		if (!this.model || !this.data) return;
 
-		// Apply grab force if dragging
-		if (this.grabbedBodyId !== null && this.grabTarget) {
-			const bid = this.grabbedBodyId;
-			const targetX = (this.grabTarget.x - 600) * 0.01;
-			const targetZ = (680 - this.grabTarget.y) * 0.01;
-			const currX = this.data.xpos[bid * 3 + 0];
-			const currZ = this.data.xpos[bid * 3 + 2];
-
-			const dt = 0.016;
-			const vx = (currX - (this.prevGrabPos?.x ?? currX)) / dt;
-			const vz = (currZ - (this.prevGrabPos?.z ?? currZ)) / dt;
-			this.prevGrabPos = { x: currX, z: currZ };
-
-			const kp = 600.0;
-			const kd = 30.0;
-			const fx = kp * (targetX - currX) - kd * vx;
-			const fz = kp * (targetZ - currZ) - kd * vz;
-
-			// MuJoCo xfrc_applied: [torque(3), force(3)]
-			const offset = bid * 6;
-			this.data.xfrc_applied[offset + 0] = 0;
-			this.data.xfrc_applied[offset + 1] = 0;
-			this.data.xfrc_applied[offset + 2] = 0;
-			this.data.xfrc_applied[offset + 3] = fx;
-			this.data.xfrc_applied[offset + 4] = 0;
-			this.data.xfrc_applied[offset + 5] = fz;
-		} else if (this.data.xfrc_applied) {
-			this.data.xfrc_applied.fill(0);
-		}
-
 		// 4 substeps of 0.004s = 0.016s per frame (~60 FPS)
 		for (let s = 0; s < 4; s++) {
+			// Apply grab force if dragging
+			if (this.grabbedBodyId !== null && this.grabTarget) {
+				const bid = this.grabbedBodyId;
+				const targetX = (this.grabTarget.x - 600) * 0.01;
+				const targetZ = (680 - this.grabTarget.y) * 0.01;
+				const currX = this.data.xpos[bid * 3 + 0];
+				const currZ = this.data.xpos[bid * 3 + 2];
+
+				// Velocity from MuJoCo Cartesian body velocity (cvel)
+				const vx = this.data.cvel ? this.data.cvel[bid * 6 + 3] : 0;
+				const vz = this.data.cvel ? this.data.cvel[bid * 6 + 5] : 0;
+
+				const kp = 3000.0;
+				const kd = 300.0;
+				let fx = kp * (targetX - currX) - kd * vx;
+				let fz = kp * (targetZ - currZ) - kd * vz;
+
+				const maxF = 6000.0;
+				fx = Math.max(-maxF, Math.min(maxF, fx));
+				fz = Math.max(-maxF, Math.min(maxF, fz));
+
+				// MuJoCo xfrc_applied format: [force(3), torque(3)]
+				const offset = bid * 6;
+				this.data.xfrc_applied.fill(0);
+				this.data.xfrc_applied[offset + 0] = fx;
+				this.data.xfrc_applied[offset + 2] = fz;
+			} else if (this.data.xfrc_applied) {
+				this.data.xfrc_applied.fill(0);
+			}
+
 			this.mujoco.mj_step(this.model, this.data);
 		}
 	}
@@ -284,7 +300,7 @@ export class MujocoSimulation {
 	}
 
 	applyActions(actions) {
-		if (!this.model || !this.data || !actions) return;
+		if (!this.model || !this.data || !actions || !this.isModelEnabled) return;
 
 		for (let i = 0; i < this.orderedJoints.length; i++) {
 			const jname = this.orderedJoints[i];

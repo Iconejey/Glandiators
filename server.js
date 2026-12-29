@@ -83,6 +83,7 @@ async function findAndLoadLatestModel() {
 
 await findAndLoadLatestModel();
 setInterval(findAndLoadLatestModel, 5000);
+sim.setModelEnabled(is_model_enabled);
 
 const server = new Server(PORT, __dirname, srv => {
 	srv.useLogs();
@@ -143,6 +144,7 @@ const server = new Server(PORT, __dirname, srv => {
 			} else {
 				is_model_enabled = false;
 			}
+			sim.setModelEnabled(is_model_enabled);
 			srv.io.emit('model_state', { is_model_enabled });
 		});
 
@@ -192,8 +194,9 @@ const server = new Server(PORT, __dirname, srv => {
 	const intervalMs = 1000 / 60;
 
 	setInterval(async () => {
-		if (!is_paused) {
-			if (is_model_enabled && onnx_session && !isInferencing) {
+		const isDragging = sim.grabbedBodyId !== null;
+		if (!is_paused || isDragging) {
+			if (!is_paused && is_model_enabled && onnx_session && !isInferencing) {
 				isInferencing = true;
 				try {
 					const obs = sim.getObservation(active_command);
