@@ -133,43 +133,132 @@ function computeObservation(sim, cmds = [0, 0, 0, 0, 0]) {
 	return obs;
 }
 
-const joint_limits = [
-	{ name: 'spine', parent: 'waist', child: 'torso', min: -0.4, max: 0.4 },
-	{ name: 'neck', parent: 'torso', child: 'head', min: -0.5, max: 0.5 },
-	{ name: 'front_shoulder', parent: 'torso', child: 'front_upperarm', min: -1.6, max: 0.6 },
-	{ name: 'front_elbow', parent: 'front_upperarm', child: 'front_forearm', min: -2.4, max: 0.0 },
-	{ name: 'back_shoulder', parent: 'torso', child: 'back_upperarm', min: -1.6, max: 0.6 },
-	{ name: 'back_elbow', parent: 'back_upperarm', child: 'back_forearm', min: -2.4, max: 0.0 },
-	{ name: 'front_hip', parent: 'waist', child: 'front_upperleg', min: -1.6, max: 0.9 },
-	{ name: 'front_knee', parent: 'front_upperleg', child: 'front_lowerleg', min: 0.0, max: 2.4 },
-	{ name: 'back_hip', parent: 'waist', child: 'back_upperleg', min: -1.6, max: 0.9 },
-	{ name: 'back_knee', parent: 'back_upperleg', child: 'back_lowerleg', min: 0.0, max: 2.4 }
-];
+const target_pose_file = path.join(__dirname, 'target_pose_limits.json');
+let target_pose_data = null;
+const joint_limits = [];
 
-const guard_pose = {
-	waist: { x: 600.0, y: 589.44, angle: 0.0 },
-	torso: { x: 599.65, y: 556.83, angle: 0.0 },
-	head: { x: 599.7, y: 518.95, angle: 0.0 },
-	front_upperarm: { x: 626.36, y: 556.75, angle: -0.5 },
-	front_forearm: { x: 646.59, y: 570.66, angle: -1.8 },
-	back_upperarm: { x: 585.7, y: 556.91, angle: -0.4 },
-	back_forearm: { x: 604.27, y: 571.45, angle: -1.8 },
-	front_upperleg: { x: 612.77, y: 616.61, angle: -0.15 },
-	front_lowerleg: { x: 613.32, y: 657.61, angle: 0.1 },
-	back_upperleg: { x: 586.44, y: 616.39, angle: 0.1 },
-	back_lowerleg: { x: 576.25, y: 656.1, angle: 0.35 }
-};
+function syncJointLimits() {
+	joint_limits.length = 0;
+	if (!target_pose_data || !target_pose_data.joint_limits) return;
+	for (const j_name in target_pose_data.joint_limits) {
+		const jl = target_pose_data.joint_limits[j_name];
+		joint_limits.push({
+			name: j_name,
+			parent: jl.parent,
+			child: jl.child,
+			min: jl.min,
+			max: jl.max
+		});
+	}
+}
 
-function applyGuardPose(fighter_bodies) {
-	for (const part_name in guard_pose) {
+function loadTargetPoseData() {
+	try {
+		if (fs.existsSync(target_pose_file)) {
+			target_pose_data = JSON.parse(fs.readFileSync(target_pose_file, 'utf8'));
+		}
+	} catch (e) {
+		console.error('Failed to load target_pose_limits.json:', e);
+	}
+	if (!target_pose_data) {
+		target_pose_data = {
+			waist: { x: 600.0, y: 589.44, angle: 0.0 },
+			joint_angles: {
+				spine: 0.0,
+				neck: 0.0,
+				front_shoulder: -0.5,
+				front_elbow: -1.3,
+				back_shoulder: -0.4,
+				back_elbow: -1.4,
+				front_hip: -0.15,
+				front_knee: 0.25,
+				back_hip: 0.1,
+				back_knee: 0.25
+			},
+			joint_limits: {
+				neck: { parent: 'torso', child: 'head', min: -0.6, max: 0.6 },
+				spine: { parent: 'waist', child: 'torso', min: -0.8, max: 0.8 },
+				front_shoulder: { parent: 'torso', child: 'front_upperarm', min: -1.8, max: 1.8 },
+				front_elbow: { parent: 'front_upperarm', child: 'front_forearm', min: -2.4, max: 0.0 },
+				back_shoulder: { parent: 'torso', child: 'back_upperarm', min: -1.8, max: 1.8 },
+				back_elbow: { parent: 'back_upperarm', child: 'back_forearm', min: -2.4, max: 0.0 },
+				front_hip: { parent: 'waist', child: 'front_upperleg', min: -1.2, max: 1.2 },
+				front_knee: { parent: 'front_upperleg', child: 'front_lowerleg', min: 0.0, max: 2.4 },
+				back_hip: { parent: 'waist', child: 'back_upperleg', min: -1.2, max: 1.2 },
+				back_knee: { parent: 'back_upperleg', child: 'back_lowerleg', min: 0.0, max: 2.4 }
+			}
+		};
+	}
+	syncJointLimits();
+}
+
+loadTargetPoseData();
+
+function computeFK(waist_pos, waist_angle, joint_angles) {
+	const parts = {};
+	parts['waist'] = { x: waist_pos.x, y: waist_pos.y, angle: waist_angle };
+
+	function solve(parent_name) {
+		for (const j_name in target_pose_data.joint_limits) {
+			const def = target_pose_data.joint_limits[j_name];
+			if (def.parent === parent_name) {
+				const child_name = def.child;
+				const rel_angle = joint_angles[j_name] ?? 0.0;
+				const parent = parts[parent_name];
+				const child_angle = parent.angle + rel_angle;
+
+				const j = skeleton_data.joints[j_name];
+				let lp, lc;
+				if (j.part_a === parent_name) {
+					lp = j.local_position_a;
+					lc = j.local_position_b;
+				} else {
+					lp = j.local_position_b;
+					lc = j.local_position_a;
+				}
+
+				const cosP = Math.cos(parent.angle),
+					sinP = Math.sin(parent.angle);
+				const anchor_x = parent.x + lp.x * cosP - lp.y * sinP;
+				const anchor_y = parent.y + lp.x * sinP + lp.y * cosP;
+
+				const cosC = Math.cos(child_angle),
+					sinC = Math.sin(child_angle);
+				const child_x = anchor_x - (lc.x * cosC - lc.y * sinC);
+				const child_y = anchor_y - (lc.x * sinC + lc.y * cosC);
+
+				parts[child_name] = {
+					x: Number(child_x.toFixed(2)),
+					y: Number(child_y.toFixed(2)),
+					angle: Number(child_angle.toFixed(4))
+				};
+				solve(child_name);
+			}
+		}
+	}
+	solve('waist');
+	return parts;
+}
+
+function applyTargetPose(fighter_bodies) {
+	const parts = computeFK(target_pose_data.waist, target_pose_data.waist.angle, target_pose_data.joint_angles);
+	target_pose_data.body_parts = parts;
+	for (const part_name in parts) {
 		const b = fighter_bodies[part_name];
 		if (!b) continue;
-		const pose = guard_pose[part_name];
+		const pose = parts[part_name];
 		Matter.Body.setAngle(b, pose.angle);
 		Matter.Body.setPosition(b, { x: pose.x, y: pose.y });
 		Matter.Body.setVelocity(b, { x: 0, y: 0 });
 		Matter.Body.setAngularVelocity(b, 0);
 	}
+}
+
+function saveTargetPoseData() {
+	target_pose_data.body_parts = computeFK(target_pose_data.waist, target_pose_data.waist.angle, target_pose_data.joint_angles);
+	fs.writeFileSync(target_pose_file, JSON.stringify(target_pose_data, null, 2));
+	syncJointLimits();
+	console.log('Target pose and limits saved to', target_pose_file);
 }
 
 let is_paused = true;
@@ -323,7 +412,7 @@ function createSimulation() {
 }
 
 const sim = createSimulation();
-applyGuardPose(sim.fighter_bodies);
+applyTargetPose(sim.fighter_bodies);
 
 const server = new Server(8012, __dirname, srv => {
 	srv.useLogs();
@@ -334,6 +423,8 @@ const server = new Server(8012, __dirname, srv => {
 
 		socket.emit('init', {
 			skeleton: skeleton_data,
+			is_paused: is_paused,
+			target_pose: target_pose_data,
 			floor: {
 				x: sim.floor_body.position.x,
 				y: sim.floor_body.position.y,
@@ -389,12 +480,52 @@ const server = new Server(8012, __dirname, srv => {
 
 		socket.on('reset', () => {
 			releaseMouse();
-			applyGuardPose(sim.fighter_bodies);
+			applyTargetPose(sim.fighter_bodies);
 		});
 
 		socket.on('toggle_pause', () => {
 			is_paused = !is_paused;
 			console.log('Simulation paused:', is_paused);
+			srv.io.emit('pause_state', { is_paused: is_paused });
+		});
+
+		socket.on('update_pose_joint', data => {
+			if (!data?.joint || typeof data.angle !== 'number') return;
+			target_pose_data.joint_angles[data.joint] = data.angle;
+			if (is_paused) {
+				applyTargetPose(sim.fighter_bodies);
+			}
+		});
+
+		socket.on('update_waist', data => {
+			if (!data) return;
+			if (typeof data.x === 'number') target_pose_data.waist.x = data.x;
+			if (typeof data.y === 'number') target_pose_data.waist.y = data.y;
+			if (typeof data.angle === 'number') target_pose_data.waist.angle = data.angle;
+			if (is_paused) {
+				applyTargetPose(sim.fighter_bodies);
+			}
+		});
+
+		socket.on('update_joint_limit', data => {
+			if (!data?.joint || !target_pose_data.joint_limits[data.joint]) return;
+			if (typeof data.min === 'number') target_pose_data.joint_limits[data.joint].min = data.min;
+			if (typeof data.max === 'number') target_pose_data.joint_limits[data.joint].max = data.max;
+			syncJointLimits();
+			srv.io.emit('limits_updated', { joint_limits: target_pose_data.joint_limits });
+		});
+
+		socket.on('save_target_pose', data => {
+			if (data) {
+				if (data.joint_angles) target_pose_data.joint_angles = data.joint_angles;
+				if (data.joint_limits) target_pose_data.joint_limits = data.joint_limits;
+				if (data.waist) target_pose_data.waist = data.waist;
+			}
+			saveTargetPoseData();
+			if (is_paused) {
+				applyTargetPose(sim.fighter_bodies);
+			}
+			srv.io.emit('pose_saved', { success: true, target_pose: target_pose_data });
 		});
 	});
 

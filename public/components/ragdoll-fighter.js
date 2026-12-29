@@ -10,9 +10,28 @@ class RagdollFighter extends CustomComponent {
 		this.last_frame_time = null;
 		this.buffer_delay_ms = 70;
 
+		this.is_paused = true;
+		this.target_pose = null;
+		this.selected_part = null;
+		this.part_to_joint = {
+			head: 'neck',
+			torso: 'spine',
+			front_upperarm: 'front_shoulder',
+			front_forearm: 'front_elbow',
+			back_upperarm: 'back_shoulder',
+			back_forearm: 'back_elbow',
+			front_upperleg: 'front_hip',
+			front_lowerleg: 'front_knee',
+			back_upperleg: 'back_hip',
+			back_lowerleg: 'back_knee'
+		};
+
 		this.socketListener('init', data => {
 			this.skeleton = data.skeleton;
+			this.is_paused = data.is_paused ?? true;
+			this.target_pose = data.target_pose ?? null;
 			this.computeBounds();
+			this.initToolbar();
 
 			const $floor = $('#floor');
 			if ($floor && data.floor) {
@@ -25,6 +44,36 @@ class RagdollFighter extends CustomComponent {
 			if (!this.is_animating) {
 				this.is_animating = true;
 				requestAnimationFrame(() => this.onRenderFrame());
+			}
+		});
+
+		this.socketListener('pause_state', data => {
+			this.is_paused = data.is_paused;
+			if (!this.is_paused) {
+				this.deselectPart();
+			}
+		});
+
+		this.socketListener('limits_updated', data => {
+			if (this.target_pose && data?.joint_limits) {
+				this.target_pose.joint_limits = data.joint_limits;
+				this.updateToolbar();
+			}
+		});
+
+		this.socketListener('pose_saved', () => {
+			const $st = document.getElementById('tb-status');
+			if ($st) {
+				$st.textContent = 'Saved to JSON!';
+				$st.style.color = '#3fb950';
+				setTimeout(() => {
+					if ($st && this.selected_part === 'waist') {
+						$st.textContent = 'Arrows: Up/Dn=Y, L/R=Angle';
+						$st.style.color = '#8b949e';
+					} else if ($st) {
+						$st.textContent = '';
+					}
+				}, 3000);
 			}
 		});
 
@@ -54,6 +103,19 @@ class RagdollFighter extends CustomComponent {
 		window.addEventListener('pointermove', e => this.onPointerMove(e));
 		window.addEventListener('pointerup', e => this.onPointerUp(e));
 		window.addEventListener('pointercancel', e => this.onPointerUp(e));
+
+		window.addEventListener('contextmenu', e => {
+			if (!this.is_paused) return;
+			const $part = e.target.closest('svg.body-part') || e.target.closest('.hitbox')?.closest('svg.body-part');
+			if ($part) {
+				e.preventDefault();
+				const part_name = $part.dataset.part;
+				if (part_name) {
+					this.selectPart(part_name);
+				}
+			}
+		});
+
 		window.addEventListener('keydown', e => {
 			if (e.key?.toLowerCase() === 'r') {
 				this.snapshots = [];
@@ -62,8 +124,221 @@ class RagdollFighter extends CustomComponent {
 				this.emit('reset');
 			} else if (e.key === ' ' || e.key?.toLowerCase() === 'p') {
 				this.emit('toggle_pause');
+			} else if (this.is_paused && this.selected_part === 'waist' && this.target_pose) {
+				let moved = false;
+				if (e.key === 'ArrowUp') {
+					e.preventDefault();
+					this.target_pose.waist.y -= 2;
+					moved = true;
+				} else if (e.key === 'ArrowDown') {
+					e.preventDefault();
+					this.target_pose.waist.y += 2;
+					moved = true;
+				} else if (e.key === 'ArrowLeft') {
+					e.preventDefault();
+					this.target_pose.waist.angle -= 0.02;
+					moved = true;
+				} else if (e.key === 'ArrowRight') {
+					e.preventDefault();
+					this.target_pose.waist.angle += 0.02;
+					moved = true;
+				}
+				if (moved) {
+					this.emit('update_waist', {
+						x: this.target_pose.waist.x,
+						y: this.target_pose.waist.y,
+						angle: this.target_pose.waist.angle
+					});
+					this.updateToolbar();
+				}
 			}
 		});
+	}
+
+	selectPart(part_name) {
+		this.selected_part = part_name;
+		for (const name in this.part_elements) {
+			const el = this.part_elements[name];
+			if (name === part_name) {
+				el.classList.add('selected');
+			} else {
+				el.classList.remove('selected');
+			}
+		}
+		const $tb = document.getElementById('pose-toolbar');
+		if ($tb) $tb.classList.add('visible');
+		this.updateToolbar();
+	}
+
+	deselectPart() {
+		this.selected_part = null;
+		for (const name in this.part_elements) {
+			this.part_elements[name].classList.remove('selected');
+		}
+		const $tb = document.getElementById('pose-toolbar');
+		if ($tb) $tb.classList.remove('visible');
+	}
+
+	initToolbar() {
+		const $slider = document.getElementById('tb-slider');
+		const $min_limit = document.getElementById('tb-min-limit');
+		const $max_limit = document.getElementById('tb-max-limit');
+		const $save_btn = document.getElementById('tb-save-btn');
+
+		if ($slider) {
+			$slider.addEventListener('input', () => {
+				if (!this.target_pose || !this.selected_part) return;
+				const val = parseFloat($slider.value);
+				const $val = document.getElementById('tb-angle-val');
+				if ($val) $val.textContent = val.toFixed(2) + ' rad';
+
+				if (this.selected_part === 'waist') {
+					this.target_pose.waist.angle = val;
+					this.emit('update_waist', {
+						x: this.target_pose.waist.x,
+						y: this.target_pose.waist.y,
+						angle: val
+					});
+				} else {
+					const j_name = this.part_to_joint[this.selected_part];
+					if (j_name) {
+						this.target_pose.joint_angles[j_name] = val;
+						this.emit('update_pose_joint', { joint: j_name, angle: val });
+					}
+				}
+			});
+		}
+
+		if ($min_limit) {
+			$min_limit.addEventListener('click', () => {
+				if (!this.target_pose || !this.selected_part) return;
+				if (this.selected_part === 'waist') {
+					const cur = this.target_pose.waist_limits?.min ?? -1.57;
+					const res = prompt('Enter new min angle for waist (radians):', cur);
+					if (res !== null) {
+						const num = parseFloat(res);
+						if (!isNaN(num)) {
+							if (!this.target_pose.waist_limits) this.target_pose.waist_limits = { min: -1.57, max: 1.57 };
+							this.target_pose.waist_limits.min = num;
+							this.updateToolbar();
+						}
+					}
+				} else {
+					const j_name = this.part_to_joint[this.selected_part];
+					const jl = this.target_pose.joint_limits?.[j_name];
+					if (jl) {
+						const res = prompt(`Enter new min angle for ${j_name} (radians):`, jl.min);
+						if (res !== null) {
+							const num = parseFloat(res);
+							if (!isNaN(num)) {
+								jl.min = num;
+								this.emit('update_joint_limit', { joint: j_name, min: num });
+								this.updateToolbar();
+							}
+						}
+					}
+				}
+			});
+		}
+
+		if ($max_limit) {
+			$max_limit.addEventListener('click', () => {
+				if (!this.target_pose || !this.selected_part) return;
+				if (this.selected_part === 'waist') {
+					const cur = this.target_pose.waist_limits?.max ?? 1.57;
+					const res = prompt('Enter new max angle for waist (radians):', cur);
+					if (res !== null) {
+						const num = parseFloat(res);
+						if (!isNaN(num)) {
+							if (!this.target_pose.waist_limits) this.target_pose.waist_limits = { min: -1.57, max: 1.57 };
+							this.target_pose.waist_limits.max = num;
+							this.updateToolbar();
+						}
+					}
+				} else {
+					const j_name = this.part_to_joint[this.selected_part];
+					const jl = this.target_pose.joint_limits?.[j_name];
+					if (jl) {
+						const res = prompt(`Enter new max angle for ${j_name} (radians):`, jl.max);
+						if (res !== null) {
+							const num = parseFloat(res);
+							if (!isNaN(num)) {
+								jl.max = num;
+								this.emit('update_joint_limit', { joint: j_name, max: num });
+								this.updateToolbar();
+							}
+						}
+					}
+				}
+			});
+		}
+
+		if ($save_btn) {
+			$save_btn.addEventListener('click', () => {
+				if (!this.target_pose) return;
+				this.emit('save_target_pose', {
+					waist: this.target_pose.waist,
+					joint_angles: this.target_pose.joint_angles,
+					joint_limits: this.target_pose.joint_limits
+				});
+				const $st = document.getElementById('tb-status');
+				if ($st) {
+					$st.textContent = 'Saving...';
+					$st.style.color = '#58a6ff';
+				}
+			});
+		}
+	}
+
+	updateToolbar() {
+		if (!this.selected_part || !this.target_pose) return;
+		const $name = document.getElementById('tb-part-name');
+		const $val = document.getElementById('tb-angle-val');
+		const $min = document.getElementById('tb-min-limit');
+		const $max = document.getElementById('tb-max-limit');
+		const $slider = document.getElementById('tb-slider');
+		const $status = document.getElementById('tb-status');
+
+		if (this.selected_part === 'waist') {
+			const min_val = this.target_pose.waist_limits?.min ?? -1.57;
+			const max_val = this.target_pose.waist_limits?.max ?? 1.57;
+			const angle = this.target_pose.waist.angle;
+
+			if ($name) $name.textContent = 'waist (root)';
+			if ($val) $val.textContent = angle.toFixed(2) + ' rad';
+			if ($min) $min.textContent = min_val.toFixed(2);
+			if ($max) $max.textContent = max_val.toFixed(2);
+			if ($slider) {
+				$slider.min = min_val;
+				$slider.max = max_val;
+				$slider.step = '0.01';
+				$slider.value = angle;
+			}
+			if ($status) {
+				$status.textContent = 'Arrows: Up/Dn=Y, L/R=Angle';
+				$status.style.color = '#8b949e';
+			}
+		} else {
+			const j_name = this.part_to_joint[this.selected_part];
+			const jl = this.target_pose.joint_limits?.[j_name];
+			const angle = this.target_pose.joint_angles?.[j_name] ?? 0.0;
+			const min_val = jl ? jl.min : -1.57;
+			const max_val = jl ? jl.max : 1.57;
+
+			if ($name) $name.textContent = `${this.selected_part} (${j_name})`;
+			if ($val) $val.textContent = angle.toFixed(2) + ' rad';
+			if ($min) $min.textContent = min_val.toFixed(2);
+			if ($max) $max.textContent = max_val.toFixed(2);
+			if ($slider) {
+				$slider.min = min_val;
+				$slider.max = max_val;
+				$slider.step = '0.01';
+				$slider.value = angle;
+			}
+			if ($status) {
+				$status.textContent = '';
+			}
+		}
 	}
 
 	lerpAngle(a, b, t) {
@@ -150,6 +425,7 @@ class RagdollFighter extends CustomComponent {
 	}
 
 	onPointerDown(e) {
+		if (e.button !== 0) return;
 		const $svg = e.target.closest('svg.body-part');
 		if (!$svg) return;
 
@@ -221,6 +497,7 @@ class RagdollFighter extends CustomComponent {
 				const b = p_skeleton.bounds;
 				$svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 				$svg.classList.add('body-part', `part-${part_name}`);
+				$svg.dataset.part = part_name;
 				$svg.setAttribute('viewBox', `${b.min_x} ${b.min_y} ${b.width} ${b.height}`);
 				$svg.style.width = `${b.width}px`;
 				$svg.style.height = `${b.height}px`;

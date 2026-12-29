@@ -1,3 +1,5 @@
+import os
+import json
 import torch
 
 class RagdollLevel1Env:
@@ -75,19 +77,8 @@ class RagdollLevel1Env:
         self.parent_indices = self.joints[:, 0]
         self.child_indices = self.joints[:, 1]
 
-        # Exact joint limits matching server.js
-        self.joint_limits = torch.tensor([
-            [-0.4, 0.4],   # 0: spine
-            [-0.5, 0.5],   # 1: neck
-            [-1.6, 0.6],   # 2: front_shoulder (prevents backward/overhead flailing, keeps guard)
-            [-2.4, 0.0],   # 3: front_elbow (bent forward protecting chest)
-            [-1.6, 0.6],   # 4: back_shoulder
-            [-2.4, 0.0],   # 5: back_elbow
-            [-1.6, 0.9],   # 6: front_hip
-            [0.0, 2.4],    # 7: front_knee (0 straight, positive bends backwards)
-            [-1.6, 0.9],   # 8: back_hip
-            [0.0, 2.4]     # 9: back_knee
-        ], device=self.device, dtype=torch.float32)
+        # Load joint limits and target pose from target_pose_limits.json
+        self._load_target_pose()
 
         # Local joint anchors on parent and child bodies
         self.joint_anchors_parent = torch.tensor([
@@ -136,6 +127,62 @@ class RagdollLevel1Env:
 
         self.reset()
 
+    def _load_target_pose(self):
+        pose_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "target_pose_limits.json")
+        if not os.path.exists(pose_file):
+            pose_file = "target_pose_limits.json"
+
+        target_waist_x = 600.0
+        target_waist_y = 589.44
+        target_waist_angle = 0.0
+
+        joint_names = [
+            "spine", "neck", "front_shoulder", "front_elbow", "back_shoulder",
+            "back_elbow", "front_hip", "front_knee", "back_hip", "back_knee"
+        ]
+
+        target_angles = torch.tensor([0.0, 0.0, -0.5, -1.3, -0.4, -1.4, -0.15, 0.25, 0.10, 0.25], device=self.device, dtype=torch.float32)
+        joint_limits = torch.tensor([
+            [-0.8, 0.8],   # 0: spine
+            [-0.6, 0.6],   # 1: neck
+            [-1.8, 1.8],   # 2: front_shoulder
+            [-2.4, 0.0],   # 3: front_elbow
+            [-1.8, 1.8],   # 4: back_shoulder
+            [-2.4, 0.0],   # 5: back_elbow
+            [-1.2, 1.2],   # 6: front_hip
+            [0.0, 2.4],    # 7: front_knee
+            [-1.2, 1.2],   # 8: back_hip
+            [0.0, 2.4]     # 9: back_knee
+        ], device=self.device, dtype=torch.float32)
+
+        if os.path.exists(pose_file):
+            try:
+                with open(pose_file, "r") as f:
+                    data = json.load(f)
+                target_waist_x = float(data.get("waist", {}).get("x", 600.0))
+                target_waist_y = float(data.get("waist", {}).get("y", 589.44))
+                target_waist_angle = float(data.get("waist", {}).get("angle", 0.0))
+
+                if "joint_angles" in data:
+                    for i, name in enumerate(joint_names):
+                        if name in data["joint_angles"]:
+                            target_angles[i] = float(data["joint_angles"][name])
+
+                if "joint_limits" in data:
+                    for i, name in enumerate(joint_names):
+                        if name in data["joint_limits"]:
+                            jl = data["joint_limits"][name]
+                            joint_limits[i, 0] = float(jl["min"])
+                            joint_limits[i, 1] = float(jl["max"])
+            except Exception as e:
+                print(f"Warning: could not load {pose_file}: {e}")
+
+        self.target_waist_x = target_waist_x
+        self.target_waist_y = target_waist_y
+        self.target_waist_angle = target_waist_angle
+        self.target_rel_angles = target_angles
+        self.joint_limits = joint_limits
+
     def reset(self, env_ids=None):
         if env_ids is None:
             env_ids = torch.arange(self.num_envs, device=self.device)
@@ -162,21 +209,12 @@ class RagdollLevel1Env:
         waist_angle = torch.zeros(n, device=self.device, dtype=torch.float32)
         rel_angles = torch.zeros((n, 10), device=self.device, dtype=torch.float32)
 
-        # Mode 0: Standing upright with guard posture and slightly crouched knees
+        # Mode 0: Standing upright in target pose
         if mode_standing.any():
             k_st = mode_standing.sum()
-            waist_y[mode_standing] = 591.0 + torch.randn(k_st, device=self.device) * 2.0
-            waist_angle[mode_standing] = torch.randn(k_st, device=self.device) * 0.04
-            rel_angles[mode_standing, 0] = 0.08   # spine: torso slightly forward
-            rel_angles[mode_standing, 1] = -0.05  # neck: head upright
-            rel_angles[mode_standing, 2] = -0.50  # front_shoulder: forward guard in front
-            rel_angles[mode_standing, 3] = -1.30  # front_elbow: bent protecting chest
-            rel_angles[mode_standing, 4] = -0.40  # back_shoulder: forward guard in front
-            rel_angles[mode_standing, 5] = -1.40  # back_elbow: bent protecting jaw
-            rel_angles[mode_standing, 6] = -0.18  # front_hip: slight flex
-            rel_angles[mode_standing, 7] = 0.25   # front_knee: slight athletic bend
-            rel_angles[mode_standing, 8] = -0.18  # back_hip: slight flex
-            rel_angles[mode_standing, 9] = 0.25   # back_knee: slight athletic bend
+            waist_y[mode_standing] = self.target_waist_y + torch.randn(k_st, device=self.device) * 2.0
+            waist_angle[mode_standing] = self.target_waist_angle + torch.randn(k_st, device=self.device) * 0.04
+            rel_angles[mode_standing] = self.target_rel_angles.unsqueeze(0).expand(k_st, -1) + torch.randn((k_st, 10), device=self.device) * 0.03
 
         # Mode 1: Lying flat on ground (face up or face down)
         if mode_lying.any():
@@ -521,42 +559,34 @@ class RagdollLevel1Env:
         c_ang = self.angle[:, self.child_indices]
         rel_angles = torch.atan2(torch.sin(c_ang - p_ang), torch.cos(c_ang - p_ang))
 
-        f_shoulder_rel = rel_angles[:, 2] # front_shoulder
-        f_elbow_rel    = rel_angles[:, 3] # front_elbow
-        b_shoulder_rel = rel_angles[:, 4] # back_shoulder
-        b_elbow_rel    = rel_angles[:, 5] # back_elbow
-        f_knee_rel     = rel_angles[:, 7] # front_knee
-        b_knee_rel     = rel_angles[:, 9] # back_knee
+        # Target Pose Matching across ALL 10 joints:
+        target_diff = torch.atan2(
+            torch.sin(rel_angles - self.target_rel_angles.unsqueeze(0)),
+            torch.cos(rel_angles - self.target_rel_angles.unsqueeze(0))
+        )
+        joint_matches = torch.exp(- (target_diff / 0.35) ** 2)
+        pose_match_reward = torch.mean(joint_matches, dim=1) * 3.5
 
-        # 5. Slightly crouched knees (athletic spring bend, not hyperextended 0.0 or deep squat):
-        knee_crouch = (torch.exp(- ((f_knee_rel - 0.25) / 0.20) ** 2) + torch.exp(- ((b_knee_rel - 0.25) / 0.20) ** 2)) * 0.5
-
-        # 6. Precision Standing & Stillness:
-        height_precision = torch.exp(- ((waist_y - 591.0) / 16.0) ** 2)
-        standing_bonus = standing_quality * (3.0 + height_precision * 3.0 + knee_crouch * 1.5)
+        # 5. Precision Standing, Waist Angle, & Stillness:
+        height_precision = torch.exp(- ((waist_y - self.target_waist_y) / 16.0) ** 2)
+        waist_angle_err = torch.atan2(
+            torch.sin(self.angle[:, 0] - self.target_waist_angle),
+            torch.cos(self.angle[:, 0] - self.target_waist_angle)
+        )
+        waist_orient = torch.exp(- (waist_angle_err / 0.35) ** 2)
+        standing_bonus = standing_quality * (3.0 + height_precision * 3.0 + waist_orient * 1.5)
 
         waist_speed = torch.norm(self.step_vel[:, 0], dim=1)
         stillness_bonus = standing_quality * torch.exp(- (waist_speed / 2.0) ** 2) * 1.5
 
-        # 7. Fight Guard Position for Arms:
-        # Negative angle moves shoulders forward in front of chest; bent elbows protect chin
-        guard_reward = (
-            torch.exp(- ((f_shoulder_rel + 0.50) / 0.30) ** 2) +
-            torch.exp(- ((b_shoulder_rel + 0.40) / 0.30) ** 2) +
-            torch.exp(- ((f_elbow_rel + 1.30) / 0.35) ** 2) +
-            torch.exp(- ((b_elbow_rel + 1.40) / 0.35) ** 2)
-        ) * 0.75
-
-        # 8. Penalties for arms reaching skyward and hyperextended straight elbows:
+        # 6. Penalties for arms reaching skyward:
         f_forearm_y = self.pos[:, 4, 1]
         b_forearm_y = self.pos[:, 6, 1]
         f_arm_sky = torch.clamp((head_y - f_forearm_y) / 20.0, min=0.0, max=3.0)
         b_arm_sky = torch.clamp((head_y - b_forearm_y) / 20.0, min=0.0, max=3.0)
         sky_arm_penalty = torso_upright * (f_arm_sky + b_arm_sky) * 1.5
 
-        straight_elbow_penalty = (torch.clamp(f_elbow_rel + 0.30, min=0.0) + torch.clamp(b_elbow_rel + 0.30, min=0.0)) * 1.5
-
-        # 9. Joint Limit Proximity & Action Saturation Penalties:
+        # 7. Joint Limit Proximity & Action Saturation Penalties:
         # Strongly penalizes slamming servos into mechanical stops to prevent angle-locking exploits
         min_limits = self.joint_limits[:, 0].unsqueeze(0)
         max_limits = self.joint_limits[:, 1].unsqueeze(0)
@@ -566,13 +596,13 @@ class RagdollLevel1Env:
 
         action_saturation_penalty = torch.mean(torch.clamp(torch.abs(actions) - 0.88, min=0.0) * 10.0, dim=1) * 2.0
 
-        # 10. Spin & Jump Penalties:
+        # 8. Spin & Jump Penalties:
         spin_penalty = torch.clamp(torch.sum(self.step_ang_vel ** 2, dim=1) * 6.0, max=5.0)
         is_airborne = (f_foot_y < 650.0) & (b_foot_y < 650.0)
         upward_waist_vel = torch.clamp(-self.step_vel[:, 0, 1], min=0.0)
         jump_penalty = torch.clamp((upward_waist_vel ** 2) * 1.0, max=5.0) * is_airborne.float()
 
-        # 11. Energy & Alive:
+        # 9. Energy & Alive:
         torque_penalty = torch.mean(actions ** 2, dim=1) * 0.10
         alive_reward = 1.0
 
@@ -580,10 +610,9 @@ class RagdollLevel1Env:
             alive_reward +
             standup_progress_reward +
             standing_bonus +
-            guard_reward +
+            pose_match_reward +
             stillness_bonus -
             sky_arm_penalty -
-            straight_elbow_penalty -
             joint_limit_penalty -
             action_saturation_penalty -
             com_offset_penalty -

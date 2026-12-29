@@ -17,6 +17,15 @@
 				<rect id="floor" class="floor" x="-400" y="680" width="2000" height="200" />
 			</svg>
 			<ragdoll-fighter></ragdoll-fighter>
+			<div id="pose-toolbar" class="pose-toolbar">
+				<div class="toolbar-part-name" id="tb-part-name">waist</div>
+				<div class="toolbar-angle-val" id="tb-angle-val">0.00 rad</div>
+				<span class="toolbar-limit toolbar-min" id="tb-min-limit" title="Click to edit min angle">-0.80</span>
+				<input type="range" class="toolbar-slider" id="tb-slider" min="-0.8" max="0.8" step="0.01" value="0.0" />
+				<span class="toolbar-limit toolbar-max" id="tb-max-limit" title="Click to edit max angle">0.80</span>
+				<button class="toolbar-save-btn" id="tb-save-btn">Save</button>
+				<span class="toolbar-status" id="tb-status"></span>
+			</div>
 		</div>
 	</body>
 </html>
