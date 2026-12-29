@@ -1,0 +1,119 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export function generateMJCF() {
+	const skelPath = path.join(__dirname, 'fighter_skeleton.json');
+	const limitsPath = path.join(__dirname, 'target_pose_limits.json');
+
+	const skel = JSON.parse(fs.readFileSync(skelPath, 'utf8'));
+	const limits = JSON.parse(fs.readFileSync(limitsPath, 'utf8'));
+
+	// Build parent -> children map from joint_limits
+	const tree = {};
+	for (const [jName, jDef] of Object.entries(limits.joint_limits)) {
+		if (!tree[jDef.parent]) tree[jDef.parent] = [];
+		tree[jDef.parent].push({
+			jointName: jName,
+			childName: jDef.child,
+			min: jDef.min,
+			max: jDef.max
+		});
+	}
+
+	function generateGeoms(partName, part) {
+		let geoms = '';
+		part.hitboxes.forEach((hb, idx) => {
+			const xs = hb.local_vertices.map(v => v.x * 0.01);
+			const ys = hb.local_vertices.map(v => v.y * 0.01);
+			const min_x = Math.min(...xs),
+				max_x = Math.max(...xs);
+			const min_y = Math.min(...ys),
+				max_y = Math.max(...ys);
+			const cx = (min_x + max_x) / 2;
+			const cz = -(min_y + max_y) / 2;
+			const sx = (max_x - min_x) / 2;
+			const sz = (max_y - min_y) / 2;
+
+			const rad = Math.max(0.018, Math.min(sx, sz) * 0.85);
+			if (sz > sx) {
+				const hlen = Math.max(0.005, sz - rad);
+				geoms += `      <geom name="${partName}_geom_${idx}" type="capsule" fromto="${cx.toFixed(5)} 0 ${(cz - hlen).toFixed(5)} ${cx.toFixed(5)} 0 ${(cz + hlen).toFixed(5)}" size="${rad.toFixed(5)}" density="1000"/>\n`;
+			} else {
+				const hlen = Math.max(0.005, sx - rad);
+				geoms += `      <geom name="${partName}_geom_${idx}" type="capsule" fromto="${(cx - hlen).toFixed(5)} 0 ${cz.toFixed(5)} ${(cx + hlen).toFixed(5)} 0 ${cz.toFixed(5)}" size="${rad.toFixed(5)}" density="1000"/>\n`;
+			}
+		});
+		return geoms;
+	}
+
+	function generateBodyXml(bodyName) {
+		const children = tree[bodyName] || [];
+		let xml = '';
+		for (const child of children) {
+			const childName = child.childName;
+			const childPart = skel.body_parts[childName];
+			const jointName = child.jointName;
+
+			const j = skel.joints[jointName];
+			let lp, lc;
+			if (j.part_a === bodyName) {
+				lp = j.local_position_a;
+				lc = j.local_position_b;
+			} else {
+				lp = j.local_position_b;
+				lc = j.local_position_a;
+			}
+
+			const dx = (lp.x - lc.x) * 0.01;
+			const dz = -(lp.y - lc.y) * 0.01;
+
+			xml += `
+    <body name="${childName}" pos="${dx.toFixed(6)} 0 ${dz.toFixed(6)}">
+      <joint name="${jointName}" type="hinge" pos="${(lc.x * 0.01).toFixed(6)} 0 ${(-lc.y * 0.01).toFixed(6)}" axis="0 1 0" range="${child.min} ${child.max}"/>
+${generateGeoms(childName, childPart)}${generateBodyXml(childName)}
+    </body>`;
+		}
+		return xml;
+	}
+
+	const waistGeom = generateGeoms('waist', skel.body_parts['waist']);
+	const bodyHierarchy = generateBodyXml('waist');
+
+	// Resting waist height in meters: (680 - 593.44) * 0.01 = 0.8656 m
+	const xml = `<mujoco model="fighter">
+  <compiler angle="radian" coordinate="local"/>
+  <option gravity="0 0 -9.81" timestep="0.004"/>
+  <default>
+    <geom contype="1" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.01 1" solimp="0.9 0.95 0.001"/>
+    <joint limited="true" damping="1.2" armature="0.01" stiffness="0"/>
+    <position kp="150" kv="15"/>
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="15 15 0.1"/>
+    <body name="waist" pos="0 0 0.8656">
+      <joint name="root_x" type="slide" pos="0 0 0" axis="1 0 0" limited="false" damping="0"/>
+      <joint name="root_z" type="slide" pos="0 0 0" axis="0 0 1" limited="false" damping="0"/>
+      <joint name="root_rot" type="hinge" pos="0 0 0" axis="0 1 0" limited="false" damping="0"/>
+${waistGeom}${bodyHierarchy}
+    </body>
+  </worldbody>
+  <actuator>
+    ${Object.keys(limits.joint_limits)
+		.map(j => `<position name="${j}_act" joint="${j}" ctrlrange="${limits.joint_limits[j].min} ${limits.joint_limits[j].max}"/>`)
+		.join('\n    ')}
+  </actuator>
+</mujoco>
+`;
+	return xml;
+}
+
+const isMain = process.argv[1] === fileURLToPath(import.meta.url);
+if (isMain) {
+	const xml = generateMJCF();
+	fs.writeFileSync(path.join(__dirname, 'fighter.xml'), xml);
+	console.log('Successfully generated fighter.xml');
+}

@@ -1,0 +1,83 @@
+<mujoco model="fighter">
+  <compiler angle="radian" coordinate="local"/>
+  <option gravity="0 0 -9.81" timestep="0.004"/>
+  <default>
+    <geom contype="1" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.01 1" solimp="0.9 0.95 0.001"/>
+    <joint limited="true" damping="1.2" armature="0.01" stiffness="0"/>
+    <position kp="150" kv="15"/>
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="15 15 0.1"/>
+    <body name="waist" pos="0 0 0.8656">
+      <joint name="root_x" type="slide" pos="0 0 0" axis="1 0 0" limited="false" damping="0"/>
+      <joint name="root_z" type="slide" pos="0 0 0" axis="0 0 1" limited="false" damping="0"/>
+      <joint name="root_rot" type="hinge" pos="0 0 0" axis="0 1 0" limited="false" damping="0"/>
+      <geom name="waist_geom_0" type="capsule" fromto="0.00174 0 -0.03852 0.00174 0 0.03254" size="0.14652" density="1000"/>
+
+    <body name="torso" pos="-0.003530 0 0.326150">
+      <joint name="spine" type="hinge" pos="0.000510 0 -0.220890" axis="0 1 0" range="-0.8 0.8"/>
+      <geom name="torso_geom_0" type="capsule" fromto="-0.00442 0 -0.06368 -0.00442 0 0.03043" size="0.19657" density="1000"/>
+
+    <body name="head" pos="0.000510 0 0.378760">
+      <joint name="neck" type="hinge" pos="0.000000 0 -0.058090" axis="0 1 0" range="-0.6 0.6"/>
+      <geom name="head_geom_0" type="capsule" fromto="0.00000 0 -0.04723 0.00000 0 0.04723" size="0.10038" density="1000"/>
+
+    </body>
+    <body name="front_upperarm" pos="0.195420 0 -0.016370">
+      <joint name="front_shoulder" type="hinge" pos="0.002300 0 0.148950" axis="0 1 0" range="-3 0"/>
+      <geom name="front_upperarm_geom_0" type="capsule" fromto="0.00433 0 -0.18096 0.00433 0 0.16195" size="0.05716" density="1000"/>
+
+    <body name="front_forearm" pos="-0.005410 0 -0.302270">
+      <joint name="front_elbow" type="hinge" pos="0.003440 0 0.118080" axis="0 1 0" range="-2.5 0"/>
+      <geom name="front_forearm_geom_0" type="capsule" fromto="0.00412 0 -0.15570 0.00412 0 0.13663" size="0.04025" density="1000"/>
+
+    </body>
+    </body>
+    <body name="back_upperarm" pos="-0.197670 0 -0.011800">
+      <joint name="back_shoulder" type="hinge" pos="0.002000 0 0.148960" axis="0 1 0" range="-3 1.4"/>
+      <geom name="back_upperarm_geom_0" type="capsule" fromto="0.00401 0 -0.18096 0.00401 0 0.16196" size="0.05716" density="1000"/>
+
+    <body name="back_forearm" pos="-0.003590 0 -0.302290">
+      <joint name="back_elbow" type="hinge" pos="0.002000 0 0.118100" axis="0 1 0" range="-2.5 0"/>
+      <geom name="back_forearm_geom_0" type="capsule" fromto="0.00258 0 -0.15566 0.00258 0 0.13669" size="0.04033" density="1000"/>
+
+    </body>
+    </body>
+    </body>
+    <body name="front_upperleg" pos="0.102870 0 -0.271810">
+      <joint name="front_hip" type="hinge" pos="0.011330 0 0.165110" axis="0 1 0" range="-2.2 0.6"/>
+      <geom name="front_upperleg_geom_0" type="capsule" fromto="0.00456 0 -0.19296 0.00456 0 0.17551" size="0.07476" density="1000"/>
+
+    <body name="front_lowerleg" pos="-0.006240 0 -0.412840">
+      <joint name="front_knee" type="hinge" pos="0.001420 0 0.200700" axis="0 1 0" range="0 2.5"/>
+      <geom name="front_lowerleg_geom_0" type="capsule" fromto="-0.00022 0 -0.10292 -0.00022 0 0.20167" size="0.05137" density="1000"/>
+      <geom name="front_lowerleg_geom_1" type="capsule" fromto="-0.01922 0 -0.18811 0.06074 0 -0.18811" size="0.03561" density="1000"/>
+
+    </body>
+    </body>
+    <body name="back_upperleg" pos="-0.119210 0 -0.271660">
+      <joint name="back_hip" type="hinge" pos="0.013410 0 0.164960" axis="0 1 0" range="-2.2 1.2"/>
+      <geom name="back_upperleg_geom_0" type="capsule" fromto="0.00673 0 -0.19312 0.00673 0 0.17547" size="0.07460" density="1000"/>
+
+    <body name="back_lowerleg" pos="-0.012280 0 -0.412690">
+      <joint name="back_knee" type="hinge" pos="0.004790 0 0.200630" axis="0 1 0" range="0 2.5"/>
+      <geom name="back_lowerleg_geom_0" type="capsule" fromto="0.00317 0 -0.10360 0.00317 0 0.20157" size="0.05126" density="1000"/>
+      <geom name="back_lowerleg_geom_1" type="capsule" fromto="-0.02185 0 -0.18718 0.05754 0 -0.18718" size="0.03561" density="1000"/>
+
+    </body>
+    </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="neck_act" joint="neck" ctrlrange="-0.6 0.6"/>
+    <position name="spine_act" joint="spine" ctrlrange="-0.8 0.8"/>
+    <position name="front_shoulder_act" joint="front_shoulder" ctrlrange="-3 0"/>
+    <position name="front_elbow_act" joint="front_elbow" ctrlrange="-2.5 0"/>
+    <position name="back_shoulder_act" joint="back_shoulder" ctrlrange="-3 1.4"/>
+    <position name="back_elbow_act" joint="back_elbow" ctrlrange="-2.5 0"/>
+    <position name="front_hip_act" joint="front_hip" ctrlrange="-2.2 0.6"/>
+    <position name="front_knee_act" joint="front_knee" ctrlrange="0 2.5"/>
+    <position name="back_hip_act" joint="back_hip" ctrlrange="-2.2 1.2"/>
+    <position name="back_knee_act" joint="back_knee" ctrlrange="0 2.5"/>
+  </actuator>
+</mujoco>

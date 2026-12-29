@@ -1,0 +1,309 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import mujocoModule from 'mujoco-js';
+import { generateMJCF } from './generate_mjcf.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export class MujocoSimulation {
+	constructor() {
+		this.mujoco = null;
+		this.model = null;
+		this.data = null;
+		this.skeleton = null;
+		this.limits = null;
+
+		this.bodyIds = {};
+		this.jointIds = {};
+		this.actuatorIds = {};
+
+		this.grabbedBodyId = null;
+		this.grabTarget = null;
+		this.prevGrabPos = null;
+
+		this.orderedJoints = ['neck', 'spine', 'front_shoulder', 'front_elbow', 'back_shoulder', 'back_elbow', 'front_hip', 'front_knee', 'back_hip', 'back_knee'];
+	}
+
+	async init() {
+		const skelPath = path.join(__dirname, 'fighter_skeleton.json');
+		const limitsPath = path.join(__dirname, 'target_pose_limits.json');
+		this.skeleton = JSON.parse(fs.readFileSync(skelPath, 'utf8'));
+		this.limits = JSON.parse(fs.readFileSync(limitsPath, 'utf8'));
+
+		const xmlPath = path.join(__dirname, 'fighter.xml');
+		let xml;
+		if (fs.existsSync(xmlPath)) {
+			xml = fs.readFileSync(xmlPath, 'utf8');
+		} else {
+			xml = generateMJCF();
+			fs.writeFileSync(xmlPath, xml);
+		}
+
+		this.mujoco = await (mujocoModule.default ? mujocoModule.default() : mujocoModule());
+		this.mujoco.FS.writeFile('/fighter.xml', xml);
+		this.model = this.mujoco.MjModel.loadFromXML('/fighter.xml');
+		this.data = new this.mujoco.MjData(this.model);
+
+		// Cache IDs
+		const objBody = this.mujoco.mjtObj.mjOBJ_BODY.value;
+		for (const name of Object.keys(this.skeleton.body_parts)) {
+			this.bodyIds[name] = this.mujoco.mj_name2id(this.model, objBody, name);
+		}
+
+		const objJoint = this.mujoco.mjtObj.mjOBJ_JOINT.value;
+		for (const name of ['root_x', 'root_z', 'root_rot', ...this.orderedJoints]) {
+			this.jointIds[name] = this.mujoco.mj_name2id(this.model, objJoint, name);
+		}
+
+		const objActuator = this.mujoco.mjtObj.mjOBJ_ACTUATOR.value;
+		for (const name of this.orderedJoints) {
+			this.actuatorIds[name] = this.mujoco.mj_name2id(this.model, objActuator, `${name}_act`);
+		}
+
+		this.reset();
+	}
+
+	reset() {
+		if (!this.model || !this.data) return;
+
+		// Zero state
+		this.data.qpos.fill(0);
+		this.data.qvel.fill(0);
+		this.data.qacc.fill(0);
+		this.data.ctrl.fill(0);
+		if (this.data.xfrc_applied) this.data.xfrc_applied.fill(0);
+
+		// Waist root
+		const wx = (this.limits.waist.x - 600) * 0.01;
+		const wz = (680 - this.limits.waist.y) * 0.01 - 0.8656;
+		const wRot = this.limits.waist.angle;
+
+		this.data.qpos[0] = wx;
+		this.data.qpos[1] = wz;
+		this.data.qpos[2] = wRot;
+
+		// Joint angles
+		for (const jname of this.orderedJoints) {
+			const jId = this.jointIds[jname];
+			const qposAdr = this.model.jnt_qposadr[jId];
+			const val = this.limits.joint_angles[jname] ?? 0.0;
+			this.data.qpos[qposAdr] = val;
+
+			const actId = this.actuatorIds[jname];
+			if (actId >= 0) {
+				this.data.ctrl[actId] = val;
+			}
+		}
+
+		this.grabbedBodyId = null;
+		this.grabTarget = null;
+		this.prevGrabPos = null;
+
+		this.mujoco.mj_forward(this.model, this.data);
+	}
+
+	grab(partName, x, y) {
+		const bid = this.bodyIds[partName];
+		if (bid !== undefined && bid >= 0) {
+			this.grabbedBodyId = bid;
+			this.grabTarget = { x, y };
+			this.prevGrabPos = {
+				x: this.data.xpos[bid * 3 + 0],
+				z: this.data.xpos[bid * 3 + 2]
+			};
+		}
+	}
+
+	drag(x, y) {
+		if (this.grabbedBodyId !== null) {
+			this.grabTarget = { x, y };
+		}
+	}
+
+	release() {
+		if (this.grabbedBodyId !== null && this.data.xfrc_applied) {
+			const offset = this.grabbedBodyId * 6;
+			this.data.xfrc_applied.fill(0, offset, offset + 6);
+		}
+		this.grabbedBodyId = null;
+		this.grabTarget = null;
+		this.prevGrabPos = null;
+	}
+
+	updatePoseJoint(jointName, angle) {
+		if (this.limits.joint_angles[jointName] !== undefined) {
+			this.limits.joint_angles[jointName] = angle;
+			const actId = this.actuatorIds[jointName];
+			if (actId >= 0) {
+				this.data.ctrl[actId] = angle;
+			}
+		}
+	}
+
+	updateWaist(x, y, angle) {
+		this.limits.waist.x = x;
+		this.limits.waist.y = y;
+		this.limits.waist.angle = angle;
+		this.data.qpos[0] = (x - 600) * 0.01;
+		this.data.qpos[1] = (680 - y) * 0.01 - 0.8656;
+		this.data.qpos[2] = angle;
+		this.mujoco.mj_forward(this.model, this.data);
+	}
+
+	step() {
+		if (!this.model || !this.data) return;
+
+		// Apply grab force if dragging
+		if (this.grabbedBodyId !== null && this.grabTarget) {
+			const bid = this.grabbedBodyId;
+			const targetX = (this.grabTarget.x - 600) * 0.01;
+			const targetZ = (680 - this.grabTarget.y) * 0.01;
+			const currX = this.data.xpos[bid * 3 + 0];
+			const currZ = this.data.xpos[bid * 3 + 2];
+
+			const dt = 0.016;
+			const vx = (currX - (this.prevGrabPos?.x ?? currX)) / dt;
+			const vz = (currZ - (this.prevGrabPos?.z ?? currZ)) / dt;
+			this.prevGrabPos = { x: currX, z: currZ };
+
+			const kp = 600.0;
+			const kd = 30.0;
+			const fx = kp * (targetX - currX) - kd * vx;
+			const fz = kp * (targetZ - currZ) - kd * vz;
+
+			// MuJoCo xfrc_applied: [torque(3), force(3)]
+			const offset = bid * 6;
+			this.data.xfrc_applied[offset + 0] = 0;
+			this.data.xfrc_applied[offset + 1] = 0;
+			this.data.xfrc_applied[offset + 2] = 0;
+			this.data.xfrc_applied[offset + 3] = fx;
+			this.data.xfrc_applied[offset + 4] = 0;
+			this.data.xfrc_applied[offset + 5] = fz;
+		} else if (this.data.xfrc_applied) {
+			this.data.xfrc_applied.fill(0);
+		}
+
+		// 4 substeps of 0.004s = 0.016s per frame (~60 FPS)
+		for (let s = 0; s < 4; s++) {
+			this.mujoco.mj_step(this.model, this.data);
+		}
+	}
+
+	getState() {
+		if (!this.model || !this.data) return {};
+
+		const parts = {};
+		for (const [name, bid] of Object.entries(this.bodyIds)) {
+			if (bid === undefined || bid < 0) continue;
+
+			const px = this.data.xpos[bid * 3 + 0];
+			const pz = this.data.xpos[bid * 3 + 2];
+
+			// Screen coordinates
+			const sx = 600 + px * 100;
+			const sy = 680 - pz * 100;
+
+			const m = this.data.xmat.subarray(bid * 9, bid * 9 + 9);
+			const angle = Math.atan2(m[2], m[8]); // R02, R22 for rotation around +Y
+
+			parts[name] = {
+				x: Number(sx.toFixed(2)),
+				y: Number(sy.toFixed(2)),
+				angle: Number(angle.toFixed(4))
+			};
+		}
+		return parts;
+	}
+
+	getObservation(cmd = { vx: 0.0, h: 0.8656, jump: 0.0 }) {
+		if (!this.model || !this.data) return new Float32Array(31);
+
+		const obs = new Float32Array(31);
+		const waistId = this.bodyIds['waist'];
+		const torsoId = this.bodyIds['torso'];
+
+		// 1. waist height above floor
+		const waistZ = this.data.xpos[waistId * 3 + 2];
+		obs[0] = waistZ - 0.8656;
+
+		// 2-3. torso angle sin & cos
+		const tmat = this.data.xmat.subarray(torsoId * 9, torsoId * 9 + 9);
+		const torsoAng = Math.atan2(tmat[2], tmat[8]);
+		obs[1] = Math.sin(torsoAng);
+		obs[2] = Math.cos(torsoAng);
+
+		// 4-5. waist linear velocity (vx, vz)
+		obs[3] = this.data.qvel[0] * 0.2;
+		obs[4] = this.data.qvel[1] * 0.2;
+
+		// 6. waist angular velocity
+		obs[5] = this.data.qvel[2] * 0.1;
+
+		// 7-16. joint relative angles
+		let idx = 6;
+		for (const jname of this.orderedJoints) {
+			const jId = this.jointIds[jname];
+			const qposAdr = this.model.jnt_qposadr[jId];
+			const defVal = this.limits.joint_angles[jname] ?? 0.0;
+			obs[idx++] = this.data.qpos[qposAdr] - defVal;
+		}
+
+		// 17-26. joint velocities
+		for (const jname of this.orderedJoints) {
+			const jId = this.jointIds[jname];
+			const qvelAdr = this.model.jnt_dofadr[jId];
+			obs[idx++] = this.data.qvel[qvelAdr] * 0.05;
+		}
+
+		// 27-28. feet contact with floor
+		let frontContact = 0.0;
+		let backContact = 0.0;
+		const ncon = this.data.ncon;
+		for (let i = 0; i < ncon; i++) {
+			const c = this.data.contact.get(i);
+			const g1 = c.geom1;
+			const g2 = c.geom2;
+			const b1 = this.model.geom_bodyid[g1];
+			const b2 = this.model.geom_bodyid[g2];
+			const flegId = this.bodyIds['front_lowerleg'];
+			const blegId = this.bodyIds['back_lowerleg'];
+			if (b1 === flegId || b2 === flegId) frontContact = 1.0;
+			if (b1 === blegId || b2 === blegId) backContact = 1.0;
+		}
+		obs[26] = frontContact;
+		obs[27] = backContact;
+
+		// 29-31. command
+		obs[28] = cmd.vx ?? 0.0;
+		obs[29] = (cmd.h ?? 0.8656) - 0.8656;
+		obs[30] = cmd.jump ?? 0.0;
+
+		return obs;
+	}
+
+	applyActions(actions) {
+		if (!this.model || !this.data || !actions) return;
+
+		for (let i = 0; i < this.orderedJoints.length; i++) {
+			const jname = this.orderedJoints[i];
+			const actId = this.actuatorIds[jname];
+			if (actId < 0) continue;
+
+			const jlim = this.limits.joint_limits[jname];
+			const defVal = this.limits.joint_angles[jname] ?? 0.0;
+			const a = Math.max(-1.0, Math.min(1.0, actions[i] ?? 0.0));
+
+			// Scale action to joint limits around default pose
+			let target;
+			if (a >= 0) {
+				target = defVal + a * (jlim.max - defVal);
+			} else {
+				target = defVal + a * (defVal - jlim.min);
+			}
+			target = Math.max(jlim.min, Math.min(jlim.max, target));
+			this.data.ctrl[actId] = target;
+		}
+	}
+}
