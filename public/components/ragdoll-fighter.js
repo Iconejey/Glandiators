@@ -61,6 +61,13 @@ class RagdollFighter extends CustomComponent {
 			}
 		});
 
+		this.socketListener('target_pose_reset', data => {
+			if (data?.target_pose) {
+				this.target_pose = data.target_pose;
+				this.updateToolbar();
+			}
+		});
+
 		this.socketListener('pose_saved', () => {
 			const $st = document.getElementById('tb-status');
 			if ($st) {

@@ -480,7 +480,23 @@ const server = new Server(8012, __dirname, srv => {
 
 		socket.on('reset', () => {
 			releaseMouse();
+			loadTargetPoseData();
+			is_paused = true;
 			applyTargetPose(sim.fighter_bodies);
+
+			const state_parts = {};
+			for (const part_name in sim.fighter_bodies) {
+				const b = sim.fighter_bodies[part_name];
+				state_parts[part_name] = {
+					x: Number(b.position.x.toFixed(2)),
+					y: Number(b.position.y.toFixed(2)),
+					angle: Number(b.angle.toFixed(4))
+				};
+			}
+
+			srv.io.emit('pause_state', { is_paused: true });
+			srv.io.emit('state', { t: Date.now(), parts: state_parts });
+			srv.io.emit('target_pose_reset', { target_pose: target_pose_data });
 		});
 
 		socket.on('toggle_pause', () => {

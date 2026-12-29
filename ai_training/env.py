@@ -185,6 +185,7 @@ class RagdollLevel1Env:
 
     def reset(self, env_ids=None):
         if env_ids is None:
+            self._load_target_pose()
             env_ids = torch.arange(self.num_envs, device=self.device)
         
         n = len(env_ids)
