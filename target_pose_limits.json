@@ -1,20 +1,20 @@
 {
   "waist": {
     "x": 600,
-    "y": 589.44,
-    "angle": 0
+    "y": 593.44,
+    "angle": -0.10000000000000006
   },
   "joint_angles": {
-    "spine": 0,
-    "neck": 0,
-    "front_shoulder": -0.5,
-    "front_elbow": -1.3,
+    "spine": 0.21,
+    "neck": -0.02,
+    "front_shoulder": -0.45,
+    "front_elbow": -2.16,
     "back_shoulder": -0.4,
-    "back_elbow": -1.4,
-    "front_hip": -0.15,
-    "front_knee": 0.25,
-    "back_hip": 0.1,
-    "back_knee": 0.25
+    "back_elbow": -1.77,
+    "front_hip": -0.44,
+    "front_knee": 0.56,
+    "back_hip": 0.08,
+    "back_knee": 0.73
   },
   "joint_limits": {
     "neck": {
@@ -32,107 +32,107 @@
     "front_shoulder": {
       "parent": "torso",
       "child": "front_upperarm",
-      "min": -1.8,
-      "max": 1.8
+      "min": -3,
+      "max": 0
     },
     "front_elbow": {
       "parent": "front_upperarm",
       "child": "front_forearm",
-      "min": -2.4,
+      "min": -2.5,
       "max": 0
     },
     "back_shoulder": {
       "parent": "torso",
       "child": "back_upperarm",
-      "min": -1.8,
-      "max": 1.8
+      "min": -3,
+      "max": 1.4
     },
     "back_elbow": {
       "parent": "back_upperarm",
       "child": "back_forearm",
-      "min": -2.4,
+      "min": -2.5,
       "max": 0
     },
     "front_hip": {
       "parent": "waist",
       "child": "front_upperleg",
-      "min": -1.2,
-      "max": 1.2
+      "min": -2.2,
+      "max": 0.6
     },
     "front_knee": {
       "parent": "front_upperleg",
       "child": "front_lowerleg",
       "min": 0,
-      "max": 2.4
+      "max": 2.5
     },
     "back_hip": {
       "parent": "waist",
       "child": "back_upperleg",
-      "min": -1.2,
+      "min": -2.2,
       "max": 1.2
     },
     "back_knee": {
       "parent": "back_upperleg",
       "child": "back_lowerleg",
       "min": 0,
-      "max": 2.4
+      "max": 2.5
     }
   },
   "body_parts": {
     "waist": {
       "x": 600,
-      "y": 589.44,
-      "angle": 0
+      "y": 593.44,
+      "angle": -0.10000000000000006
     },
     "torso": {
-      "x": 599.65,
-      "y": 556.83,
-      "angle": 0
+      "x": 601.02,
+      "y": 561.04,
+      "angle": 0.11
     },
     "head": {
-      "x": 599.7,
-      "y": 518.95,
-      "angle": 0
+      "x": 605.11,
+      "y": 523.39,
+      "angle": 0.09
     },
     "front_upperarm": {
-      "x": 626.36,
-      "y": 556.75,
-      "angle": -0.5
+      "x": 626.88,
+      "y": 564.15,
+      "angle": -0.34
     },
     "front_forearm": {
-      "x": 646.6,
-      "y": 570.66,
-      "angle": -1.8
+      "x": 640.18,
+      "y": 572.33,
+      "angle": -2.5
     },
     "back_upperarm": {
-      "x": 585.7,
-      "y": 556.91,
-      "angle": -0.4
+      "x": 587.14,
+      "y": 559.59,
+      "angle": -0.29
     },
     "back_forearm": {
-      "x": 604.27,
-      "y": 571.45,
-      "angle": -1.8
+      "x": 602.77,
+      "y": 571.91,
+      "angle": -2.06
     },
     "front_upperleg": {
-      "x": 612.77,
-      "y": 616.6,
-      "angle": -0.15
+      "x": 619.95,
+      "y": 617.66,
+      "angle": -0.54
     },
     "front_lowerleg": {
-      "x": 613.32,
-      "y": 657.6,
-      "angle": 0.1
+      "x": 629.9,
+      "y": 656.17,
+      "angle": 0.02
     },
     "back_upperleg": {
-      "x": 586.44,
-      "y": 616.39,
-      "angle": 0.1
+      "x": 589.53,
+      "y": 621.63,
+      "angle": -0.02
     },
     "back_lowerleg": {
-      "x": 576.25,
-      "y": 656.1,
-      "angle": 0.35
+      "x": 575.76,
+      "y": 657.75,
+      "angle": 0.71
     }
   }
 }
