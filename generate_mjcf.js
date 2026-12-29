@@ -88,12 +88,12 @@ ${generateGeoms(childName, childPart)}${generateBodyXml(childName)}
   <compiler angle="radian" coordinate="local"/>
   <option gravity="0 0 -9.81" timestep="0.004"/>
   <default>
-    <geom contype="1" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.01 1" solimp="0.9 0.95 0.001"/>
+    <geom contype="0" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.01 1" solimp="0.9 0.95 0.001"/>
     <joint limited="true" damping="0.08" armature="0.005" stiffness="0"/>
     <position kp="150" kv="15"/>
   </default>
   <worldbody>
-    <geom name="floor" type="plane" pos="0 0 0" size="15 15 0.1"/>
+    <geom name="floor" type="plane" pos="0 0 0" size="15 15 0.1" contype="1" conaffinity="0"/>
     <body name="waist" pos="0 0 0.8656">
       <joint name="root_x" type="slide" pos="0 0 0" axis="1 0 0" limited="false" damping="0"/>
       <joint name="root_z" type="slide" pos="0 0 0" axis="0 0 1" limited="false" damping="0"/>
