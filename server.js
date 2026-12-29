@@ -5,6 +5,39 @@ const fs = require('fs');
 const path = require('path');
 const ort = require('onnxruntime-node');
 
+function loadEnv() {
+	const env_path = path.join(__dirname, '.env');
+	if (fs.existsSync(env_path)) {
+		try {
+			if (typeof process.loadEnvFile === 'function') {
+				process.loadEnvFile(env_path);
+			}
+		} catch (e) {}
+
+		try {
+			const content = fs.readFileSync(env_path, 'utf8');
+			for (const line of content.split('\n')) {
+				const trimmed = line.trim();
+				if (!trimmed || trimmed.startsWith('#')) continue;
+				const eq_idx = trimmed.indexOf('=');
+				if (eq_idx > 0) {
+					const key = trimmed.slice(0, eq_idx).trim();
+					let val = trimmed.slice(eq_idx + 1).trim();
+					if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+						val = val.slice(1, -1);
+					}
+					if (process.env[key] === undefined) {
+						process.env[key] = val;
+					}
+				}
+			}
+		} catch (e) {}
+	}
+}
+loadEnv();
+
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 8012;
+
 Matter.Common.setDecomp(polyDecomp);
 
 const skeleton_path = path.join(__dirname, 'fighter_skeleton.json');
@@ -477,7 +510,8 @@ function createSimulation() {
 const sim = createSimulation();
 applyTargetPose(sim.fighter_bodies, sim.constraints);
 
-const server = new Server(8012, __dirname, srv => {
+const server = new Server(PORT, __dirname, srv => {
+	console.log(`Server listening on port ${PORT}`);
 	srv.useLogs();
 	srv.useHTML();
 
