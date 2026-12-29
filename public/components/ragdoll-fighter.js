@@ -11,6 +11,7 @@ class RagdollFighter extends CustomComponent {
 		this.buffer_delay_ms = 70;
 
 		this.is_paused = true;
+		this.is_model_enabled = true;
 		this.target_pose = null;
 		this.selected_part = null;
 		this.part_to_joint = {
@@ -29,9 +30,11 @@ class RagdollFighter extends CustomComponent {
 		this.socketListener('init', data => {
 			this.skeleton = data.skeleton;
 			this.is_paused = data.is_paused ?? true;
+			this.is_model_enabled = data.is_model_enabled ?? true;
 			this.target_pose = data.target_pose ?? null;
 			this.computeBounds();
 			this.initToolbar();
+			this.updateHud();
 
 			const $floor = $('#floor');
 			if ($floor && data.floor) {
@@ -52,6 +55,12 @@ class RagdollFighter extends CustomComponent {
 			if (!this.is_paused) {
 				this.deselectPart();
 			}
+			this.updateHud();
+		});
+
+		this.socketListener('model_state', data => {
+			this.is_model_enabled = data.is_model_enabled;
+			this.updateHud();
 		});
 
 		this.socketListener('limits_updated', data => {
@@ -65,6 +74,9 @@ class RagdollFighter extends CustomComponent {
 			if (data?.target_pose) {
 				this.target_pose = data.target_pose;
 				this.updateToolbar();
+				if (data.target_pose.body_parts) {
+					this.renderFighter(data.target_pose.body_parts);
+				}
 			}
 		});
 
@@ -131,6 +143,8 @@ class RagdollFighter extends CustomComponent {
 				this.emit('reset');
 			} else if (e.key === ' ' || e.key?.toLowerCase() === 'p') {
 				this.emit('toggle_pause');
+			} else if (e.key?.toLowerCase() === 'm') {
+				this.emit('toggle_model');
 			} else if (this.is_paused && this.selected_part === 'waist' && this.target_pose) {
 				let moved = false;
 				if (e.key === 'ArrowUp') {
@@ -366,6 +380,11 @@ class RagdollFighter extends CustomComponent {
 		const dt = now - this.last_frame_time;
 		this.last_frame_time = now;
 
+		if (this.snapshots.length === 1) {
+			this.renderFighter(this.snapshots[0].parts);
+			return;
+		}
+
 		if (this.render_time === null || this.snapshots.length < 2) return;
 
 		const latest_t = this.snapshots[this.snapshots.length - 1].t;
@@ -525,6 +544,29 @@ class RagdollFighter extends CustomComponent {
 			const b = p_skeleton.bounds;
 			const deg = p_state.angle * (180 / Math.PI);
 			$svg.style.transform = `translate3d(${p_state.x + b.min_x}px, ${p_state.y + b.min_y}px, 0px) rotate(${deg}deg)`;
+		}
+	}
+
+	updateHud() {
+		const $pause = document.getElementById('hud-pause');
+		const $model = document.getElementById('hud-model');
+		if ($pause) {
+			if (this.is_paused) {
+				$pause.textContent = 'PAUSED [P / Space]';
+				$pause.className = 'hud-item hud-paused';
+			} else {
+				$pause.textContent = 'RUNNING [P / Space]';
+				$pause.className = 'hud-item hud-running';
+			}
+		}
+		if ($model) {
+			if (this.is_model_enabled) {
+				$model.textContent = 'AI MODEL: ON [M]';
+				$model.className = 'hud-item hud-model-on';
+			} else {
+				$model.textContent = 'AI MODEL: OFF (Dumb Ragdoll) [M]';
+				$model.className = 'hud-item hud-model-off';
+			}
 		}
 	}
 }

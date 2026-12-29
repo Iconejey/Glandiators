@@ -6,6 +6,54 @@
 	overflow: hidden;
 	margin: 0 auto;
 
+	& .sim-hud {
+		position: absolute;
+		top: 16px;
+		left: 16px;
+		display: flex;
+		gap: 10px;
+		z-index: 100;
+		pointer-events: none;
+		user-select: none;
+		font-family: monospace;
+		font-size: 13px;
+		font-weight: 600;
+
+		& .hud-item {
+			padding: 6px 12px;
+			border-radius: 6px;
+			background: rgba(22, 27, 34, 0.85);
+			backdrop-filter: blur(4px);
+			border: 1px solid rgba(240, 246, 252, 0.15);
+			color: #e6edf3;
+			box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+		}
+
+		& .hud-paused {
+			color: #f1e05a;
+			border-color: rgba(241, 224, 90, 0.4);
+		}
+
+		& .hud-running {
+			color: #3fb950;
+			border-color: rgba(63, 185, 80, 0.4);
+		}
+
+		& .hud-model-on {
+			color: #58a6ff;
+			border-color: rgba(88, 166, 255, 0.4);
+		}
+
+		& .hud-model-off {
+			color: #f85149;
+			border-color: rgba(248, 81, 73, 0.4);
+		}
+
+		& .hud-hint {
+			color: #8b949e;
+		}
+	}
+
 	& #floor-stage {
 		position: absolute;
 		top: 0;

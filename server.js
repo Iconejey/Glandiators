@@ -70,6 +70,9 @@ loadLatestModel();
 setInterval(loadLatestModel, 5000);
 
 const latest_actions = new Float32Array(10);
+const prev_actions = new Float32Array(10);
+const smoothed_actions = new Float32Array(10);
+let is_model_enabled = true;
 let is_inferring = false;
 async function updateNN(sim) {
 	if (!nn_session || is_inferring) return;
@@ -240,7 +243,8 @@ function computeFK(waist_pos, waist_angle, joint_angles) {
 	return parts;
 }
 
-function applyTargetPose(fighter_bodies) {
+function applyTargetPose(fighter_bodies, constraints) {
+	if (!target_pose_data || !target_pose_data.waist || !target_pose_data.joint_angles) return;
 	const parts = computeFK(target_pose_data.waist, target_pose_data.waist.angle, target_pose_data.joint_angles);
 	target_pose_data.body_parts = parts;
 	for (const part_name in parts) {
@@ -251,7 +255,55 @@ function applyTargetPose(fighter_bodies) {
 		Matter.Body.setPosition(b, { x: pose.x, y: pose.y });
 		Matter.Body.setVelocity(b, { x: 0, y: 0 });
 		Matter.Body.setAngularVelocity(b, 0);
+		b.torque = 0;
+		b.force.x = 0;
+		b.force.y = 0;
+		b.constraintImpulse.x = 0;
+		b.constraintImpulse.y = 0;
+		b.constraintImpulse.angle = 0;
+		b.positionPrev.x = pose.x;
+		b.positionPrev.y = pose.y;
+		b.anglePrev = pose.angle;
+		if (b.parts) {
+			for (const sub of b.parts) {
+				Matter.Body.setVelocity(sub, { x: 0, y: 0 });
+				Matter.Body.setAngularVelocity(sub, 0);
+				sub.positionPrev.x = sub.position.x;
+				sub.positionPrev.y = sub.position.y;
+				sub.anglePrev = sub.angle;
+			}
+		}
 	}
+
+	if (constraints) {
+		for (const j_name in skeleton_data.joints) {
+			const j_data = skeleton_data.joints[j_name];
+			const c = constraints[j_name];
+			if (!c) continue;
+			const body_a = c.bodyA;
+			const body_b = c.bodyB;
+
+			const cosA = Math.cos(body_a.angle),
+				sinA = Math.sin(body_a.angle);
+			c.pointA = {
+				x: j_data.local_position_a.x * cosA - j_data.local_position_a.y * sinA,
+				y: j_data.local_position_a.x * sinA + j_data.local_position_a.y * cosA
+			};
+			c.angleA = body_a.angle;
+
+			const cosB = Math.cos(body_b.angle),
+				sinB = Math.sin(body_b.angle);
+			c.pointB = {
+				x: j_data.local_position_b.x * cosB - j_data.local_position_b.y * sinB,
+				y: j_data.local_position_b.x * sinB + j_data.local_position_b.y * cosB
+			};
+			c.angleB = body_b.angle;
+		}
+	}
+
+	latest_actions.fill(0);
+	smoothed_actions.fill(0);
+	prev_actions.fill(0);
 }
 
 function saveTargetPoseData() {
@@ -264,7 +316,12 @@ function saveTargetPoseData() {
 let is_paused = true;
 
 function createSimulation() {
-	const engine = Matter.Engine.create();
+	const engine = Matter.Engine.create({
+		constraintIterations: 10,
+		positionIterations: 10,
+		velocityIterations: 8,
+		enableSleeping: false
+	});
 
 	const floor_body = Matter.Bodies.rectangle(600, 780, 2000, 200, {
 		isStatic: true,
@@ -329,6 +386,7 @@ function createSimulation() {
 		Matter.Composite.add(engine.world, main_body);
 	}
 
+	const constraints = {};
 	for (const j_name in skeleton_data.joints) {
 		const j_data = skeleton_data.joints[j_name];
 		const body_a = fighter_bodies[j_data.part_a];
@@ -337,12 +395,13 @@ function createSimulation() {
 		const constraint = Matter.Constraint.create({
 			bodyA: body_a,
 			bodyB: body_b,
-			pointA: j_data.local_position_a,
-			pointB: j_data.local_position_b,
-			stiffness: 0.9,
+			pointA: { ...j_data.local_position_a },
+			pointB: { ...j_data.local_position_b },
+			stiffness: 1.0,
 			length: 0,
 			label: `joint_${j_name}`
 		});
+		constraints[j_name] = constraint;
 		Matter.Composite.add(engine.world, constraint);
 	}
 
@@ -353,31 +412,14 @@ function createSimulation() {
 			if (!parent_b || !child_b) continue;
 
 			const rel = normalizeAngle(child_b.angle - parent_b.angle);
-			let target = null;
-			if (rel < limit.min) target = parent_b.angle + limit.min;
-			else if (rel > limit.max) target = parent_b.angle + limit.max;
-
-			if (target !== null) {
-				const j_data = skeleton_data.joints[limit.name];
-				const is_parent_a = j_data.part_a === limit.parent;
-				const r_p = is_parent_a ? j_data.local_position_a : j_data.local_position_b;
-				const r_c = is_parent_a ? j_data.local_position_b : j_data.local_position_a;
-
-				const cos_p = Math.cos(parent_b.angle),
-					sin_p = Math.sin(parent_b.angle);
-				const pivot_x = parent_b.position.x + r_p.x * cos_p - r_p.y * sin_p;
-				const pivot_y = parent_b.position.y + r_p.x * sin_p + r_p.y * cos_p;
-
-				Matter.Body.setAngle(child_b, target);
-				const cos_c = Math.cos(target),
-					sin_c = Math.sin(target);
-				const new_c_x = pivot_x - (r_c.x * cos_c - r_c.y * sin_c);
-				const new_c_y = pivot_y - (r_c.x * sin_c + r_c.y * cos_c);
-				Matter.Body.setPosition(child_b, { x: new_c_x, y: new_c_y });
-
-				if (rel < limit.min && child_b.angularVelocity < parent_b.angularVelocity) {
+			if (rel < limit.min) {
+				Matter.Body.setAngle(child_b, parent_b.angle + limit.min);
+				if (child_b.angularVelocity < parent_b.angularVelocity) {
 					Matter.Body.setAngularVelocity(child_b, parent_b.angularVelocity);
-				} else if (rel > limit.max && child_b.angularVelocity > parent_b.angularVelocity) {
+				}
+			} else if (rel > limit.max) {
+				Matter.Body.setAngle(child_b, parent_b.angle + limit.max);
+				if (child_b.angularVelocity > parent_b.angularVelocity) {
 					Matter.Body.setAngularVelocity(child_b, parent_b.angularVelocity);
 				}
 			}
@@ -385,15 +427,35 @@ function createSimulation() {
 	}
 
 	Matter.Events.on(engine, 'beforeUpdate', () => {
-		updateNN({ fighter_bodies: fighter_bodies });
+		if (is_model_enabled) {
+			updateNN({ fighter_bodies: fighter_bodies });
 
-		for (let i = 0; i < low_level_joints.length; i++) {
-			const j = low_level_joints[i];
-			const torque = (latest_actions[i] * j.max_torque) / 20000.0;
-			const parent_b = fighter_bodies[j.parent];
-			const child_b = fighter_bodies[j.child];
-			if (parent_b) parent_b.torque += torque;
-			if (child_b) child_b.torque -= torque;
+			for (let i = 0; i < 10; i++) {
+				smoothed_actions[i] = prev_actions[i] * 0.7 + latest_actions[i] * 0.3;
+				prev_actions[i] = smoothed_actions[i];
+			}
+
+			for (let i = 0; i < low_level_joints.length; i++) {
+				const j = low_level_joints[i];
+				const torque = (smoothed_actions[i] * j.max_torque) / 20000.0;
+				fighter_bodies[j.child].torque += torque;
+				fighter_bodies[j.parent].torque -= torque;
+			}
+		} else {
+			latest_actions.fill(0);
+			smoothed_actions.fill(0);
+			prev_actions.fill(0);
+		}
+
+		// Clamp velocities to prevent physics explosions
+		for (const name in fighter_bodies) {
+			const b = fighter_bodies[name];
+			if (b.angularVelocity > 40.0) Matter.Body.setAngularVelocity(b, 40.0);
+			else if (b.angularVelocity < -40.0) Matter.Body.setAngularVelocity(b, -40.0);
+			if (b.velocity.x > 1500.0) Matter.Body.setVelocity(b, { x: 1500.0, y: b.velocity.y });
+			else if (b.velocity.x < -1500.0) Matter.Body.setVelocity(b, { x: -1500.0, y: b.velocity.y });
+			if (b.velocity.y > 1500.0) Matter.Body.setVelocity(b, { x: b.velocity.x, y: 1500.0 });
+			else if (b.velocity.y < -1500.0) Matter.Body.setVelocity(b, { x: b.velocity.x, y: -1500.0 });
 		}
 
 		enforceJointLimits();
@@ -407,12 +469,13 @@ function createSimulation() {
 		engine: engine,
 		floor_body: floor_body,
 		fighter_bodies: fighter_bodies,
+		constraints: constraints,
 		part_positions: part_positions
 	};
 }
 
 const sim = createSimulation();
-applyTargetPose(sim.fighter_bodies);
+applyTargetPose(sim.fighter_bodies, sim.constraints);
 
 const server = new Server(8012, __dirname, srv => {
 	srv.useLogs();
@@ -424,6 +487,7 @@ const server = new Server(8012, __dirname, srv => {
 		socket.emit('init', {
 			skeleton: skeleton_data,
 			is_paused: is_paused,
+			is_model_enabled: is_model_enabled,
 			target_pose: target_pose_data,
 			floor: {
 				x: sim.floor_body.position.x,
@@ -482,7 +546,7 @@ const server = new Server(8012, __dirname, srv => {
 			releaseMouse();
 			loadTargetPoseData();
 			is_paused = true;
-			applyTargetPose(sim.fighter_bodies);
+			applyTargetPose(sim.fighter_bodies, sim.constraints);
 
 			const state_parts = {};
 			for (const part_name in sim.fighter_bodies) {
@@ -497,6 +561,7 @@ const server = new Server(8012, __dirname, srv => {
 			srv.io.emit('pause_state', { is_paused: true });
 			srv.io.emit('state', { t: Date.now(), parts: state_parts });
 			srv.io.emit('target_pose_reset', { target_pose: target_pose_data });
+			console.log('Simulation reset to target guard pose');
 		});
 
 		socket.on('toggle_pause', () => {
@@ -505,11 +570,17 @@ const server = new Server(8012, __dirname, srv => {
 			srv.io.emit('pause_state', { is_paused: is_paused });
 		});
 
+		socket.on('toggle_model', () => {
+			is_model_enabled = !is_model_enabled;
+			console.log('AI Model enabled:', is_model_enabled);
+			srv.io.emit('model_state', { is_model_enabled: is_model_enabled });
+		});
+
 		socket.on('update_pose_joint', data => {
 			if (!data?.joint || typeof data.angle !== 'number') return;
 			target_pose_data.joint_angles[data.joint] = data.angle;
 			if (is_paused) {
-				applyTargetPose(sim.fighter_bodies);
+				applyTargetPose(sim.fighter_bodies, sim.constraints);
 			}
 		});
 
@@ -519,7 +590,7 @@ const server = new Server(8012, __dirname, srv => {
 			if (typeof data.y === 'number') target_pose_data.waist.y = data.y;
 			if (typeof data.angle === 'number') target_pose_data.waist.angle = data.angle;
 			if (is_paused) {
-				applyTargetPose(sim.fighter_bodies);
+				applyTargetPose(sim.fighter_bodies, sim.constraints);
 			}
 		});
 
@@ -539,7 +610,7 @@ const server = new Server(8012, __dirname, srv => {
 			}
 			saveTargetPoseData();
 			if (is_paused) {
-				applyTargetPose(sim.fighter_bodies);
+				applyTargetPose(sim.fighter_bodies, sim.constraints);
 			}
 			srv.io.emit('pose_saved', { success: true, target_pose: target_pose_data });
 		});
