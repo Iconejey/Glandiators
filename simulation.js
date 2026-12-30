@@ -221,7 +221,7 @@ export class MujocoSimulation {
 				const fx = this.data.xfrc_applied[offset + 0];
 				const fz = this.data.xfrc_applied[offset + 2];
 				const fn = Math.hypot(fx, fz);
-				const maxForce = 800.0;
+				const maxForce = 5000.0;
 				if (fn > maxForce) {
 					this.data.xfrc_applied[offset + 0] = (fx / fn) * maxForce;
 					this.data.xfrc_applied[offset + 2] = (fz / fn) * maxForce;
@@ -233,14 +233,14 @@ export class MujocoSimulation {
 			this.mujoco.mj_step(this.model, this.data);
 		}
 
-		// Safeguard: sanitize velocities to prevent runaway feedback
+		// Safeguard: sanitize velocities to prevent runaway feedback (allows fast mouse flicks up to 100 rad/s)
 		const nv = this.model.nv;
 		for (let d = 0; d < nv; d++) {
 			const v = this.data.qvel[d];
 			if (!Number.isFinite(v)) {
 				this.data.qvel[d] = 0.0;
-			} else if (Math.abs(v) > 35.0) {
-				this.data.qvel[d] = Math.sign(v) * 35.0;
+			} else if (Math.abs(v) > 100.0) {
+				this.data.qvel[d] = Math.sign(v) * 100.0;
 			}
 		}
 
@@ -250,9 +250,10 @@ export class MujocoSimulation {
 		const waistX = this.data.xpos ? this.data.xpos[waistId * 3 + 0] : 0.0;
 		const isPosInvalid = !Number.isFinite(this.data.qpos[0]) || !Number.isFinite(this.data.qpos[1]) || !Number.isFinite(waistZ);
 
-		if (isPosInvalid || waistZ > 3.5 || waistZ < -0.8 || Math.abs(waistX) > 10.0) {
+		// If user is not holding the ragdoll and it flies to space or is NaN, recover to arena
+		if (isPosInvalid || (this.grabbedBodyId === null && (waistZ > 25.0 || waistZ < -2.0 || Math.abs(waistX) > 30.0))) {
 			console.warn(`[Simulation Warning] Ragdoll instability detected (waistZ: ${waistZ.toFixed(2)}, waistX: ${waistX.toFixed(2)}). Recovering pose.`);
-			this.resetPose();
+			this.reset();
 		}
 	}
 
