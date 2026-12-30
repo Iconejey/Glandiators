@@ -55,6 +55,13 @@ class VectorFighterEnv:
         self.joint_mins = np.array([self.limits['joint_limits'][j]['min'] for j in self.ordered_joints], dtype=np.float32)
         self.joint_maxs = np.array([self.limits['joint_limits'][j]['max'] for j in self.ordered_joints], dtype=np.float32)
         self.joint_defs = np.array([self.limits['joint_angles'].get(j, 0.0) for j in self.ordered_joints], dtype=np.float32)
+        self.joint_qpos_adrs = np.array([self.joint_qposadr[j] for j in self.ordered_joints], dtype=np.int32)
+
+        # Soft-barrier joint limit buffers: 6% of span with min 0.08 rad buffer (~5 deg to 15 deg)
+        # Penalizes locking joints against mechanical limits (e.g. sliding locked straight legs or locked elbows)
+        spans = self.joint_maxs - self.joint_mins
+        self.joint_limit_buffers = np.maximum(0.08, 0.06 * spans).astype(np.float32)
+        self.joint_limit_weight = 0.3
 
         # Environment tracking states
         self.episode_steps = np.zeros(num_envs, dtype=np.int32)
@@ -184,20 +191,21 @@ class VectorFighterEnv:
         for i, d in enumerate(self.datas):
             a_env = np.clip(actions[i], -1.0, 1.0)
 
-            # Map actions to joint control targets
+            # Map actions to joint control targets (with safety margin from hard stops)
+            margin = 0.04
             for j, jname in enumerate(self.ordered_joints):
                 act_id = self.actuator_ids[jname]
                 if act_id < 0:
                     continue
                 def_val = self.joint_defs[j]
-                min_val = self.joint_mins[j]
-                max_val = self.joint_maxs[j]
+                safe_min = self.joint_mins[j] + margin
+                safe_max = self.joint_maxs[j] - margin
                 a_val = a_env[j]
                 if a_val >= 0:
-                    target = def_val + a_val * (max_val - def_val)
+                    target = def_val + a_val * (safe_max - def_val)
                 else:
-                    target = def_val + a_val * (def_val - min_val)
-                d.ctrl[act_id] = np.clip(target, min_val, max_val)
+                    target = def_val + a_val * (def_val - safe_min)
+                d.ctrl[act_id] = np.clip(target, safe_min, safe_max)
 
             # Physics substeps (4 * 0.004s = 0.016s)
             for _ in range(4):
@@ -237,10 +245,16 @@ class VectorFighterEnv:
             # Energy / action penalty
             r_action = -0.005 * np.sum(a_env ** 2)
 
+            # Joint limit penalty: soft-barrier penalty preventing mechanical stop exploitation (e.g. locked straight leg sliding)
+            q_joints = d.qpos[self.joint_qpos_adrs]
+            lower_viol = np.maximum(0.0, (self.joint_mins + self.joint_limit_buffers) - q_joints) / self.joint_limit_buffers
+            upper_viol = np.maximum(0.0, q_joints - (self.joint_maxs - self.joint_limit_buffers)) / self.joint_limit_buffers
+            r_joint_limit = -self.joint_limit_weight * float(np.sum(lower_viol ** 2 + upper_viol ** 2))
+
             # Alive bonus
             r_alive = 2.0
 
-            step_reward = r_upright + r_height + r_vel + r_jump + r_action + r_alive
+            step_reward = r_upright + r_height + r_vel + r_jump + r_action + r_joint_limit + r_alive
 
             # Termination: falling condition
             head_z = d.xpos[self.body_ids['head'], 2]

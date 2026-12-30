@@ -83,28 +83,52 @@ ${generateGeoms(childName, childPart)}${generateBodyXml(childName)}
 	const waistGeom = generateGeoms('waist', skel.body_parts['waist']);
 	const bodyHierarchy = generateBodyXml('waist');
 
+	// Actuator force limits (realistic torque bounds prevent explosive impulse glitches)
+	const forceranges = {
+		neck: [-50, 50],
+		spine: [-180, 180],
+		front_shoulder: [-80, 80],
+		front_elbow: [-60, 60],
+		back_shoulder: [-80, 80],
+		back_elbow: [-60, 60],
+		front_hip: [-180, 180],
+		front_knee: [-140, 140],
+		back_hip: [-180, 180],
+		back_knee: [-140, 140]
+	};
+
+	// Generate safe actuator definitions with 0.04 rad margin from physical joint limits
+	const actuatorXml = Object.keys(limits.joint_limits)
+		.map(j => {
+			const lim = limits.joint_limits[j];
+			const margin = 0.04;
+			const safeMin = (lim.min + margin).toFixed(2);
+			const safeMax = (lim.max - margin).toFixed(2);
+			const fr = forceranges[j] || [-100, 100];
+			return `<position name="${j}_act" joint="${j}" ctrlrange="${safeMin} ${safeMax}" forcerange="${fr[0]} ${fr[1]}"/>`;
+		})
+		.join('\n    ');
+
 	// Resting waist height in meters: (680 - 593.44) * 0.01 = 0.8656 m
 	const xml = `<mujoco model="fighter">
   <compiler angle="radian" coordinate="local"/>
   <option gravity="0 0 -9.81" timestep="0.004"/>
   <default>
-    <geom contype="0" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.01 1" solimp="0.9 0.95 0.001"/>
-    <joint limited="true" damping="0.08" armature="0.005" stiffness="0"/>
+    <geom contype="0" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.015 1" solimp="0.9 0.95 0.005 0.5 2"/>
+    <joint limited="true" damping="0.08" armature="0.01" stiffness="0" solreflimit="0.02 1" solimplimit="0.9 0.95 0.01"/>
     <position kp="150" kv="15"/>
   </default>
   <worldbody>
-    <geom name="floor" type="plane" pos="0 0 0" size="15 15 0.1" contype="1" conaffinity="0"/>
+    <geom name="floor" type="plane" pos="0 0 0" size="15 15 0.1" contype="1" conaffinity="0" friction="1.2 0.01 0.0002" solref="0.015 1" solimp="0.9 0.95 0.005 0.5 2"/>
     <body name="waist" pos="0 0 0.8656">
-      <joint name="root_x" type="slide" pos="0 0 0" axis="1 0 0" limited="false" damping="0"/>
-      <joint name="root_z" type="slide" pos="0 0 0" axis="0 0 1" limited="false" damping="0"/>
-      <joint name="root_rot" type="hinge" pos="0 0 0" axis="0 1 0" limited="false" damping="0"/>
+      <joint name="root_x" type="slide" pos="0 0 0" axis="1 0 0" limited="false" damping="0.05" armature="0.02"/>
+      <joint name="root_z" type="slide" pos="0 0 0" axis="0 0 1" limited="false" damping="0.05" armature="0.02"/>
+      <joint name="root_rot" type="hinge" pos="0 0 0" axis="0 1 0" limited="false" damping="0.05" armature="0.01"/>
 ${waistGeom}${bodyHierarchy}
     </body>
   </worldbody>
   <actuator>
-    ${Object.keys(limits.joint_limits)
-		.map(j => `<position name="${j}_act" joint="${j}" ctrlrange="${limits.joint_limits[j].min} ${limits.joint_limits[j].max}"/>`)
-		.join('\n    ')}
+    ${actuatorXml}
   </actuator>
 </mujoco>
 `;

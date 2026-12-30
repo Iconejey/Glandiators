@@ -2,16 +2,16 @@
   <compiler angle="radian" coordinate="local"/>
   <option gravity="0 0 -9.81" timestep="0.004"/>
   <default>
-    <geom contype="0" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.01 1" solimp="0.9 0.95 0.001"/>
-    <joint limited="true" damping="0.08" armature="0.005" stiffness="0"/>
+    <geom contype="0" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.015 1" solimp="0.9 0.95 0.005 0.5 2"/>
+    <joint limited="true" damping="0.08" armature="0.01" stiffness="0" solreflimit="0.02 1" solimplimit="0.9 0.95 0.01"/>
     <position kp="150" kv="15"/>
   </default>
   <worldbody>
-    <geom name="floor" type="plane" pos="0 0 0" size="15 15 0.1" contype="1" conaffinity="0"/>
+    <geom name="floor" type="plane" pos="0 0 0" size="15 15 0.1" contype="1" conaffinity="0" friction="1.2 0.01 0.0002" solref="0.015 1" solimp="0.9 0.95 0.005 0.5 2"/>
     <body name="waist" pos="0 0 0.8656">
-      <joint name="root_x" type="slide" pos="0 0 0" axis="1 0 0" limited="false" damping="0"/>
-      <joint name="root_z" type="slide" pos="0 0 0" axis="0 0 1" limited="false" damping="0"/>
-      <joint name="root_rot" type="hinge" pos="0 0 0" axis="0 1 0" limited="false" damping="0"/>
+      <joint name="root_x" type="slide" pos="0 0 0" axis="1 0 0" limited="false" damping="0.05" armature="0.02"/>
+      <joint name="root_z" type="slide" pos="0 0 0" axis="0 0 1" limited="false" damping="0.05" armature="0.02"/>
+      <joint name="root_rot" type="hinge" pos="0 0 0" axis="0 1 0" limited="false" damping="0.05" armature="0.01"/>
       <geom name="waist_geom_0" type="capsule" fromto="0.00174 0 -0.03852 0.00174 0 0.03254" size="0.14652" density="1000"/>
 
     <body name="torso" pos="-0.003530 0 0.326150">
@@ -69,15 +69,15 @@
     </body>
   </worldbody>
   <actuator>
-    <position name="neck_act" joint="neck" ctrlrange="-0.6 0.6"/>
-    <position name="spine_act" joint="spine" ctrlrange="-0.8 0.8"/>
-    <position name="front_shoulder_act" joint="front_shoulder" ctrlrange="-3 0"/>
-    <position name="front_elbow_act" joint="front_elbow" ctrlrange="-2.5 0"/>
-    <position name="back_shoulder_act" joint="back_shoulder" ctrlrange="-3 1.4"/>
-    <position name="back_elbow_act" joint="back_elbow" ctrlrange="-2.5 0"/>
-    <position name="front_hip_act" joint="front_hip" ctrlrange="-2.2 0.6"/>
-    <position name="front_knee_act" joint="front_knee" ctrlrange="0 2.5"/>
-    <position name="back_hip_act" joint="back_hip" ctrlrange="-2.2 1.2"/>
-    <position name="back_knee_act" joint="back_knee" ctrlrange="0 2.5"/>
+    <position name="neck_act" joint="neck" ctrlrange="-0.56 0.56" forcerange="-50 50"/>
+    <position name="spine_act" joint="spine" ctrlrange="-0.76 0.76" forcerange="-180 180"/>
+    <position name="front_shoulder_act" joint="front_shoulder" ctrlrange="-2.96 -0.04" forcerange="-80 80"/>
+    <position name="front_elbow_act" joint="front_elbow" ctrlrange="-2.46 -0.04" forcerange="-60 60"/>
+    <position name="back_shoulder_act" joint="back_shoulder" ctrlrange="-2.96 1.36" forcerange="-80 80"/>
+    <position name="back_elbow_act" joint="back_elbow" ctrlrange="-2.46 -0.04" forcerange="-60 60"/>
+    <position name="front_hip_act" joint="front_hip" ctrlrange="-2.16 0.56" forcerange="-180 180"/>
+    <position name="front_knee_act" joint="front_knee" ctrlrange="0.04 2.46" forcerange="-140 140"/>
+    <position name="back_hip_act" joint="back_hip" ctrlrange="-2.16 1.16" forcerange="-180 180"/>
+    <position name="back_knee_act" joint="back_knee" ctrlrange="0.04 2.46" forcerange="-140 140"/>
   </actuator>
 </mujoco>

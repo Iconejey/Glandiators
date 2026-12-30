@@ -221,7 +221,7 @@ export class MujocoSimulation {
 				const fx = this.data.xfrc_applied[offset + 0];
 				const fz = this.data.xfrc_applied[offset + 2];
 				const fn = Math.hypot(fx, fz);
-				const maxForce = 5000.0;
+				const maxForce = 800.0;
 				if (fn > maxForce) {
 					this.data.xfrc_applied[offset + 0] = (fx / fn) * maxForce;
 					this.data.xfrc_applied[offset + 2] = (fz / fn) * maxForce;
@@ -231,6 +231,28 @@ export class MujocoSimulation {
 			}
 
 			this.mujoco.mj_step(this.model, this.data);
+		}
+
+		// Safeguard: sanitize velocities to prevent runaway feedback
+		const nv = this.model.nv;
+		for (let d = 0; d < nv; d++) {
+			const v = this.data.qvel[d];
+			if (!Number.isFinite(v)) {
+				this.data.qvel[d] = 0.0;
+			} else if (Math.abs(v) > 35.0) {
+				this.data.qvel[d] = Math.sign(v) * 35.0;
+			}
+		}
+
+		// Check for runaway position (e.g. shot to space) or NaN coordinates
+		const waistId = this.bodyIds['waist'];
+		const waistZ = this.data.xpos ? this.data.xpos[waistId * 3 + 2] : 0.8656;
+		const waistX = this.data.xpos ? this.data.xpos[waistId * 3 + 0] : 0.0;
+		const isPosInvalid = !Number.isFinite(this.data.qpos[0]) || !Number.isFinite(this.data.qpos[1]) || !Number.isFinite(waistZ);
+
+		if (isPosInvalid || waistZ > 3.5 || waistZ < -0.8 || Math.abs(waistX) > 10.0) {
+			console.warn(`[Simulation Warning] Ragdoll instability detected (waistZ: ${waistZ.toFixed(2)}, waistX: ${waistX.toFixed(2)}). Recovering pose.`);
+			this.resetPose();
 		}
 	}
 
@@ -323,6 +345,11 @@ export class MujocoSimulation {
 		obs[29] = (cmd.h ?? 0.8656) - 0.8656;
 		obs[30] = cmd.jump ?? 0.0;
 
+		// Sanitize observation array against NaNs
+		for (let i = 0; i < obs.length; i++) {
+			if (!Number.isFinite(obs[i])) obs[i] = 0.0;
+		}
+
 		return obs;
 	}
 
@@ -336,16 +363,23 @@ export class MujocoSimulation {
 
 			const jlim = this.limits.joint_limits[jname];
 			const defVal = this.limits.joint_angles[jname] ?? 0.0;
-			const a = Math.max(-1.0, Math.min(1.0, actions[i] ?? 0.0));
+			const raw = actions[i];
+			const a = Number.isFinite(raw) ? Math.max(-1.0, Math.min(1.0, raw)) : 0.0;
 
-			// Scale action to joint limits around default pose
+			// Safety margin from physical joint limits (0.04 rad / ~2.3 deg)
+			// This prevents PD controller from commanding into the hard stop singularity
+			const margin = 0.04;
+			const safeMin = jlim.min + margin;
+			const safeMax = jlim.max - margin;
+
+			// Scale action to safe joint limits around default pose
 			let target;
 			if (a >= 0) {
-				target = defVal + a * (jlim.max - defVal);
+				target = defVal + a * (safeMax - defVal);
 			} else {
-				target = defVal + a * (defVal - jlim.min);
+				target = defVal + a * (defVal - safeMin);
 			}
-			target = Math.max(jlim.min, Math.min(jlim.max, target));
+			target = Math.max(safeMin, Math.min(safeMax, target));
 			this.data.ctrl[actId] = target;
 		}
 	}
