@@ -63,6 +63,13 @@ export class MujocoSimulation {
 			this.actuatorIds[name] = this.mujoco.mj_name2id(this.model, objActuator, `${name}_act`);
 		}
 
+		// Perturbation object for native wobble-free mouse dragging
+		this.pert = new this.mujoco.MjvPerturb();
+		if (this.model.vis && this.model.vis.map) {
+			this.model.vis.map.stiffness = 1000.0;
+			this.model.vis.map.stiffnessrot = 1000.0;
+		}
+
 		this.reset();
 	}
 
@@ -99,8 +106,10 @@ export class MujocoSimulation {
 		}
 
 		this.grabbedBodyId = null;
-		this.grabTarget = null;
-		this.prevGrabPos = null;
+		this.grabOffset = null;
+		if (this.pert) {
+			this.pert.active = 0;
+		}
 
 		this.setModelEnabled(this.isModelEnabled);
 		this.mujoco.mj_forward(this.model, this.data);
@@ -122,30 +131,61 @@ export class MujocoSimulation {
 
 	grab(partName, x, y) {
 		const bid = this.bodyIds[partName];
-		if (bid !== undefined && bid >= 0) {
+		if (bid !== undefined && bid >= 0 && this.pert) {
 			this.grabbedBodyId = bid;
-			this.grabTarget = { x, y };
-			this.prevGrabPos = {
-				x: this.data.xpos[bid * 3 + 0],
-				z: this.data.xpos[bid * 3 + 2]
+
+			// Initialize perturbation on selected body
+			this.pert.select = bid;
+			this.pert.active = this.mujoco.mjtPertBit.mjPERT_TRANSLATE.value;
+
+			// Force applied through COM prevents eccentric spin torque and joint-limit whipping
+			this.pert.localpos[0] = 0;
+			this.pert.localpos[1] = 0;
+			this.pert.localpos[2] = 0;
+
+			// Kinematic apparent mass
+			const inv0 = this.model.body_invweight0 ? this.model.body_invweight0[2 * bid] : 0;
+			this.pert.localmass = inv0 > 0 ? 1.0 / inv0 : this.model.body_mass ? this.model.body_mass[bid] : 10.0;
+
+			// Preserve mouse-to-COM grab offset in world coordinates so there is no snap
+			const clickWorldX = (x - 600) * 0.01;
+			const clickWorldZ = (680 - y) * 0.01;
+			const comX = this.data.xpos ? this.data.xpos[bid * 3 + 0] : clickWorldX;
+			const comZ = this.data.xpos ? this.data.xpos[bid * 3 + 2] : clickWorldZ;
+
+			this.grabOffset = {
+				x: clickWorldX - comX,
+				z: clickWorldZ - comZ
 			};
+
+			this.pert.refselpos[0] = comX;
+			this.pert.refselpos[1] = 0;
+			this.pert.refselpos[2] = comZ;
 		}
 	}
 
 	drag(x, y) {
-		if (this.grabbedBodyId !== null) {
-			this.grabTarget = { x, y };
+		if (this.grabbedBodyId !== null && this.pert && this.pert.active) {
+			const targetWorldX = (x - 600) * 0.01;
+			const targetWorldZ = (680 - y) * 0.01;
+			const ox = this.grabOffset ? this.grabOffset.x : 0;
+			const oz = this.grabOffset ? this.grabOffset.z : 0;
+
+			this.pert.refselpos[0] = targetWorldX - ox;
+			this.pert.refselpos[1] = 0;
+			this.pert.refselpos[2] = targetWorldZ - oz;
 		}
 	}
 
 	release() {
-		if (this.grabbedBodyId !== null && this.data.xfrc_applied) {
-			const offset = this.grabbedBodyId * 6;
-			this.data.xfrc_applied.fill(0, offset, offset + 6);
+		if (this.pert) {
+			this.pert.active = 0;
+		}
+		if (this.data && this.data.xfrc_applied) {
+			this.data.xfrc_applied.fill(0);
 		}
 		this.grabbedBodyId = null;
-		this.grabTarget = null;
-		this.prevGrabPos = null;
+		this.grabOffset = null;
 	}
 
 	updatePoseJoint(jointName, angle) {
@@ -173,33 +213,20 @@ export class MujocoSimulation {
 
 		// 4 substeps of 0.004s = 0.016s per frame (~60 FPS)
 		for (let s = 0; s < 4; s++) {
-			// Apply grab force if dragging
-			if (this.grabbedBodyId !== null && this.grabTarget) {
-				const bid = this.grabbedBodyId;
-				const targetX = (this.grabTarget.x - 600) * 0.01;
-				const targetZ = (680 - this.grabTarget.y) * 0.01;
-				const currX = this.data.xpos[bid * 3 + 0];
-				const currZ = this.data.xpos[bid * 3 + 2];
+			if (this.grabbedBodyId !== null && this.pert && this.pert.active) {
+				this.mujoco.mjv_applyPerturbForce(this.model, this.data, this.pert);
 
-				// Velocity from MuJoCo Cartesian body velocity (cvel)
-				const vx = this.data.cvel ? this.data.cvel[bid * 6 + 3] : 0;
-				const vz = this.data.cvel ? this.data.cvel[bid * 6 + 5] : 0;
-
-				const kp = 3000.0;
-				const kd = 300.0;
-				let fx = kp * (targetX - currX) - kd * vx;
-				let fz = kp * (targetZ - currZ) - kd * vz;
-
-				const maxF = 6000.0;
-				fx = Math.max(-maxF, Math.min(maxF, fx));
-				fz = Math.max(-maxF, Math.min(maxF, fz));
-
-				// MuJoCo xfrc_applied format: [force(3), torque(3)]
-				const offset = bid * 6;
-				this.data.xfrc_applied.fill(0);
-				this.data.xfrc_applied[offset + 0] = fx;
-				this.data.xfrc_applied[offset + 2] = fz;
-			} else if (this.data.xfrc_applied) {
+				// Safety clamp force magnitude to avoid numerical divergence under extreme mouse movement
+				const offset = this.grabbedBodyId * 6;
+				const fx = this.data.xfrc_applied[offset + 0];
+				const fz = this.data.xfrc_applied[offset + 2];
+				const fn = Math.hypot(fx, fz);
+				const maxForce = 5000.0;
+				if (fn > maxForce) {
+					this.data.xfrc_applied[offset + 0] = (fx / fn) * maxForce;
+					this.data.xfrc_applied[offset + 2] = (fz / fn) * maxForce;
+				}
+			} else if (this.data && this.data.xfrc_applied) {
 				this.data.xfrc_applied.fill(0);
 			}
 
