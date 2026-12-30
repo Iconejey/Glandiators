@@ -79,28 +79,76 @@ This is the raw normalized intent, identical whether the player uses keyboard or
 
 #### Phase 1 Training (Get-Up & Guard Pose)
 
-The goal of Phase 1 is to train a low-level movement model that can **stand up from any random starting pose**, reach the **guard pose** defined in the JSON spec, and hold it smoothly without jitter.
+The goal of Phase 1 is to train a low-level movement model that can **recover from any fallen or prone pose on the floor**, transition up into the **guard pose** defined in the JSON spec, and maintain stable standing balance without jitter.
 
-##### 1. Action Space & Smoothness
+##### Fall Recovery Dynamics vs. Locomotion
 
-- **Target Angles (not raw torques):** The network outputs desired angle offsets around the guard pose for the joints. MuJoCo's built-in position actuators / PD controller (running at 60 Hz) convert these into motor torques, naturally damping oscillations.
-- **Action Smoothing Filter:** Apply an exponential moving average (e.g., `action = 0.7 * new + 0.3 * prev`) before passing target angles to the actuators.
-- **Rate & Effort Penalties:** Penalize large changes between consecutive actions (`||a_t - a_{t-1}||²`), angular velocities, and applied torques to eliminate shaking and freeze the fighter calmly once in guard.
+Learning to get up is fundamentally distinct from cyclic locomotion (walking, running):
 
-##### 2. Curriculum & Reset Strategy
+- **Non-periodic & high-contact:** Recovery is a complex acyclic sequence involving rich, full-body contacts (arms, forearms, shoulders, back, knees, and feet) pushing against the floor.
+- **Reward Sparsity & Local Minima:** Agents often need to temporarily drop their torso, swing limbs downward, or roll sideways to gather momentum before pushing upwards. Naive height-maximization rewards penalize these necessary preparatory motions, trapping standard RL policies in frozen local minima on the floor.
 
-- **Virtual Assist ("Training Wheels"):** Apply a light upward assisting force on the pelvis/torso at the start of training. Gradually reduce it by 10% whenever the success rate exceeds 80% until the force reaches **0**.
-- **Reference State Initialization (RSI):** Randomly mix starting states:
-    - ~20% directly in guard pose (to learn immediate balance).
-    - ~30% slightly off-balance or kneeling.
-    - ~50% lying flat or crumpled with small random initial velocities.
-- **No Early Termination on Fall:** Do not end the episode when the head touches the ground; let the episode run for a fixed window (4–6 seconds) so the agent learns full recovery.
+##### 1. Task Decomposition (Prone vs. Supine)
 
-##### 3. Observations & Reward Shaping
+Rather than forcing a monolithic policy to learn recovery from all orientations at once, the task is split into two distinct sub-problems:
 
-- **Required Observations:** Relative joint angles and angular velocities, pelvis height/angle/velocity, **previous action (`a_{t-1}`)**, and optional foot ground-contact flags.
-- **Smooth Exponential Rewards:** Combine exponential kernels for pelvis height, joint pose error relative to the JSON guard pose, torso verticality, and a low-velocity stability bonus (_deadzone_) once the target pose is reached.
-- **Light Domain Randomization:** Add minor random noise (±5%) to limb masses and ground friction during training to keep the guard pose robust across different gear and weapons.
+- **Rolling Over (_Prone $\to$ Supine_):** If face-down, reorient the body from prone to supine (on the back).
+- **Getting Up (_Supine $\to$ Standing Guard_):** From the back, plant feet/limbs, lever the torso upright, and stabilize into guard.
+
+A unified policy attempting to discover both transitions simultaneously suffers from conflicting exploration gradients and low convergence rates.
+
+##### 2. Two-Stage Curriculum (HUMANUP Approach: Discovery $\to$ Regularization)
+
+Applying heavy smoothness, energy, or torque penalties from episode 0 prevents the agent from finding viable dynamic leverage motions. Training is structured into two stages:
+
+- **Stage I (Discovery):**
+    - Train an exploratory policy with **no heavy smoothness or torque penalties**.
+    - Focus purely on primary task success (vertical height, upward momentum, gravity alignment) and soft bilateral symmetry.
+    - Discover successful get-up and roll-over trajectory primitives without fighting premature regularization constraints.
+- **Stage II (Tracking & Regularization):**
+    - Train the production policy to track and distill successful trajectories identified in Stage I.
+    - Introduce strict regularization: action rate penalties (`||a_t - a_{t-1}||²`), joint acceleration damping, torque limits, and posture randomization.
+    - This two-phase pipeline yields fluid, jitter-free standing transitions without sacrificing the agent's ability to get off the floor.
+
+##### 3. "Strong-to-Weak" Torque Limit Curriculum
+
+- **High-Torque Exploration:** Initialize early training with inflated joint torque limits (higher actuator strengths). This allows the agent to physically overcome ground friction and awkward contact jams while exploring get-up strategies.
+- **Smooth Torque Annealing:** Gradually scale down torque multipliers across training steps toward target physical limits. Sampling multipliers from a normal distribution $\mathcal{N}(\beta^i, 0.04)$ smooths curriculum phase boundaries and forces the agent to learn momentum and leverage rather than relying on brute force.
+
+##### 4. Contacts, Collisions & Full-Body Leverage
+
+- **Upper-Body Contacts Required:** Do **not** disable or over-simplify collisions for the upper torso, shoulders, or arms. The ragdoll requires ground contact geometry on its arms and chest to post, roll, and push itself off the arena floor.
+- **Posture Randomization:** Initialize training episodes across diverse fallen postures (spread-eagled, curled, face-down, face-up, twisted). Combat knockdowns land in chaotic configurations; the policy must be robust to all orientations.
+- **Light Domain Randomization:** Apply minor random variations ($\pm 5\%$) to limb masses, damping, and ground friction during training so the recovery policy transfers reliably across various fighter gear and arena surfaces.
+
+##### 5. Action Space & Smoothness
+
+- **Target Angles (PD Control):** The network outputs desired target joint angles relative to the base fighter pose. MuJoCo's built-in position actuators / PD controller (at 60 Hz) translate these to motor torques, providing intrinsic compliance.
+- **Action Smoothing Filter:** Pass actions through an exponential moving average (e.g., `action = 0.7 * new + 0.3 * prev`) before passing to actuators.
+- **Rate & Effort Regularization (Stage II):** Apply penalties for action change (`||a_t - a_{t-1}||²`), joint velocities, and torques once standing in guard to eliminate micro-jitter and lock the fighter solidly in stance.
+
+##### 6. Reward Design (Rolling Over, Getting Up & Guard Stability)
+
+- **Rolling Over (Face-Down to Back):**
+    - _Gravity Vector Alignment:_ Penalize the cosine error between the body's up-vector and the supine target direction for the pelvis, torso, and knees.
+- **Getting Up (Back to Standing):**
+    - _Exponential Pelvis & Head Height:_ Reward height exponentially (e.g. $\exp(h_{\text{base}}) - 1$ and $\exp(h_{\text{head}}) - 1$) up to the target standing height.
+    - _Vertical Progress Bonus:_ Discrete/binary reward bonus whenever pelvis height increases relative to the previous physics tick ($\Delta h_{\text{base}} > 0$).
+    - _Foot Support & Torso Verticality:_ Reward foot contact with the ground (`||F_feet|| > 0` with `h_feet < 0.2`) combined with vertical torso orientation.
+    - _Soft Symmetry Penalty:_ Apply a mild penalty on left-right joint discrepancy (`||a_{\text{left}} - a_{\text{right}}||` and `||a_{\text{waist}}||`) instead of enforcing hard symmetry constraints, allowing the fighter to perform asymmetric dynamic bracing and lunges required during recovery.
+- **Transition to Guard & Balance:**
+    - _Guard Pose Tracking:_ As base height nears the target standing height, blend in the exponential pose error reward `r_pose` toward the JSON guard pose.
+    - _Horizontal COM Velocity Penalty:_ Penalize horizontal center-of-mass velocity ($v_{\text{com}}^{xy}$) to prevent drifting, hopping, or endless foot-shuffling once standing.
+    - _Trajectory Retiming & Temporal Lookahead:_ To control recovery pacing (e.g. slower, sluggish get-up when stunned), retime reference trajectories and provide future target poses at $t+1$ and $t+5$ in the observation vector.
+
+##### 7. Reset Strategy & Episode Flow
+
+- **No Early Termination on Fall:** Do not abort episodes when the head or torso strikes the floor; allow fixed-duration episodes (4–6 seconds) so the policy experiences the entire trajectory from floor contact to complete recovery.
+- **Reference State Initialization (RSI):** Mix starting states across training batches:
+    - ~20% already in guard pose (immediate balance & posture holding).
+    - ~30% kneeling or off-balance.
+    - ~50% flat on the floor (prone and supine variations).
+- **Virtual Assist ("Training Wheels"):** An optional light upward assist force on the pelvis can aid initial exploration, decayed by 10% whenever episode recovery rate exceeds 80% until reaching 0.
 
 > [!NOTE]
 > We will document level 2 and 3 later when we get a stable level 1 model.
