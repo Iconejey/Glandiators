@@ -328,16 +328,20 @@ def train_worker(rank, world_size, args, port=None):
 
         star = " *" if is_best else "  "
         if rank == 0 and (iteration % args.log_interval == 0 or elapsed >= max_duration_sec):
-            print(
-                f"Iter {iteration:4d} | Steps: {total_steps:8d} | FPS: {fps:6d} | "
-                f"EpRew: {mean_ep_rew:7.2f}{star} | EpLen: {mean_ep_len:5.1f} | "
-                f"StepRew: {mean_step_reward:6.2f} | Loss: {loss.item():6.3f} | "
-                f"Time: {elapsed_min:.1f}m / {total_min:.1f}m"
-            )
+            log_line = f"\rIter {iteration:4d} | EpRew: {mean_ep_rew:7.2f}{star} | Time: {elapsed_min:.1f}m / {total_min:.1f}m   "
+            if is_best:
+                sys.stdout.write(f"{log_line}\n")
+            else:
+                sys.stdout.write(log_line)
+            sys.stdout.flush()
 
         # Early break for short test runs
         if args.max_iterations and iteration >= args.max_iterations:
             break
+
+    if rank == 0:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
 
     # Save only if this chunk improves upon the previous best reward (from Rank 0)
     if rank == 0:

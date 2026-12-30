@@ -63,6 +63,10 @@ export class MujocoSimulation {
 			this.actuatorIds[name] = this.mujoco.mj_name2id(this.model, objActuator, `${name}_act`);
 		}
 
+		const objGeom = this.mujoco.mjtObj.mjOBJ_GEOM.value;
+		this.frontFootGeom = this.mujoco.mj_name2id(this.model, objGeom, 'front_lowerleg_geom_1');
+		this.backFootGeom = this.mujoco.mj_name2id(this.model, objGeom, 'back_lowerleg_geom_1');
+
 		// Perturbation object for native wobble-free mouse dragging
 		this.pert = new this.mujoco.MjvPerturb();
 		if (this.model.vis && this.model.vis.map) {
@@ -335,8 +339,12 @@ export class MujocoSimulation {
 			const b2 = this.model.geom_bodyid[g2];
 			const flegId = this.bodyIds['front_lowerleg'];
 			const blegId = this.bodyIds['back_lowerleg'];
-			if (b1 === flegId || b2 === flegId) frontContact = 1.0;
-			if (b1 === blegId || b2 === blegId) backContact = 1.0;
+			if (this.frontFootGeom >= 0 ? g1 === this.frontFootGeom || g2 === this.frontFootGeom : b1 === flegId || b2 === flegId) {
+				frontContact = 1.0;
+			}
+			if (this.backFootGeom >= 0 ? g1 === this.backFootGeom || g2 === this.backFootGeom : b1 === blegId || b2 === blegId) {
+				backContact = 1.0;
+			}
 		}
 		obs[26] = frontContact;
 		obs[27] = backContact;
@@ -356,6 +364,7 @@ export class MujocoSimulation {
 
 	applyActions(actions) {
 		if (!this.model || !this.data || !actions || !this.isModelEnabled) return;
+		if (!this.prevActions) this.prevActions = new Float32Array(this.orderedJoints.length);
 
 		for (let i = 0; i < this.orderedJoints.length; i++) {
 			const jname = this.orderedJoints[i];
@@ -365,11 +374,17 @@ export class MujocoSimulation {
 			const jlim = this.limits.joint_limits[jname];
 			const defVal = this.limits.joint_angles[jname] ?? 0.0;
 			const raw = actions[i];
-			const a = Number.isFinite(raw) ? Math.max(-1.0, Math.min(1.0, raw)) : 0.0;
+			const aRaw = Number.isFinite(raw) ? Math.max(-1.0, Math.min(1.0, raw)) : 0.0;
+			// Exponential moving average filter: action = 0.7 * new + 0.3 * prev (Fighters, Physics & AI spec)
+			const a = 0.7 * aRaw + 0.3 * this.prevActions[i];
+			this.prevActions[i] = a;
 
-			// Safety margin from physical joint limits (0.04 rad / ~2.3 deg)
+			// Safe margins from physical joint limits (0.10 to 0.15 rad / ~6 to 9 deg)
 			// This prevents PD controller from commanding into the hard stop singularity
-			const margin = 0.04;
+			let margin = 0.15;
+			if (jname === 'neck') margin = 0.1;
+			else if (jname === 'spine') margin = 0.12;
+
 			const safeMin = jlim.min + margin;
 			const safeMax = jlim.max - margin;
 
