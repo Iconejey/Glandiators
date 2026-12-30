@@ -22,6 +22,8 @@ let is_model_enabled = false;
 let onnx_session = null;
 let current_model_path = null;
 let current_model_mtime = 0;
+let current_model_meta = null;
+let io_instance = null;
 
 const active_command = {
 	vx: 0.0,
@@ -29,12 +31,32 @@ const active_command = {
 	jump: 0.0
 };
 
-// Scan for latest ONNX model based on modification date
+function parseModelMeta(filePath) {
+	if (!filePath) return { name: null, reward: null, duration: null, level: null };
+	const base = path.basename(filePath, '.onnx');
+	const folder = path.basename(path.dirname(filePath));
+	const match = base.match(/movement_lvl(\d+)_(\d+)_(-?\d+)/) || folder.match(/movement_lvl(\d+)_(\d+)_(-?\d+)/);
+	if (match) {
+		return {
+			name: base,
+			level: parseInt(match[1]),
+			duration: parseInt(match[2]),
+			reward: parseInt(match[3])
+		};
+	}
+	return {
+		name: base,
+		level: 1,
+		duration: null,
+		reward: null
+	};
+}
+
+// Scan for best ONNX model (highest reward score, newest mtime tie-breaker)
 async function findAndLoadLatestModel() {
 	const searchDirs = [path.join(__dirname, 'ai_training', 'models'), path.join(__dirname, 'ai_training'), __dirname];
 
-	let latestFile = null;
-	let latestMtime = 0;
+	const candidates = [];
 
 	function scanDir(dir, depth = 0) {
 		if (depth > 3 || !fs.existsSync(dir)) return;
@@ -46,12 +68,16 @@ async function findAndLoadLatestModel() {
 					if (entry.name !== 'node_modules' && entry.name !== '.git' && entry.name !== 'venv') {
 						scanDir(fullPath, depth + 1);
 					}
-				} else if (entry.isFile() && entry.name.endsWith('.onnx')) {
+				} else if (entry.isFile() && entry.name.endsWith('.onnx') && !entry.name.endsWith('.onnx.data')) {
 					try {
 						const stats = fs.statSync(fullPath);
-						if (stats.mtimeMs > latestMtime) {
-							latestMtime = stats.mtimeMs;
-							latestFile = fullPath;
+						if (stats.size > 0) {
+							const meta = parseModelMeta(fullPath);
+							candidates.push({
+								path: fullPath,
+								mtimeMs: stats.mtimeMs,
+								meta
+							});
 						}
 					} catch (e) {}
 				}
@@ -63,18 +89,45 @@ async function findAndLoadLatestModel() {
 		scanDir(dir);
 	}
 
-	if (latestFile && (latestFile !== current_model_path || latestMtime > current_model_mtime)) {
+	if (candidates.length === 0) {
+		return onnx_session !== null;
+	}
+
+	// Sort candidates: highest reward first, tiebreaker newest mtime
+	candidates.sort((a, b) => {
+		const rewA = a.meta.reward !== null ? a.meta.reward : -Infinity;
+		const rewB = b.meta.reward !== null ? b.meta.reward : -Infinity;
+		if (rewB !== rewA) {
+			return rewB - rewA;
+		}
+		return b.mtimeMs - a.mtimeMs;
+	});
+
+	const bestCandidate = candidates[0];
+
+	if (bestCandidate.path !== current_model_path || bestCandidate.mtimeMs > current_model_mtime) {
 		try {
-			const relPath = path.relative(__dirname, latestFile);
-			console.log(`Loading latest ONNX model (modified: ${new Date(latestMtime).toLocaleTimeString()}): ${relPath}`);
-			const newSession = await ort.InferenceSession.create(latestFile);
+			const relPath = path.relative(__dirname, bestCandidate.path);
+			const meta = bestCandidate.meta;
+			console.log(`Loading best ONNX model (modified: ${new Date(bestCandidate.mtimeMs).toLocaleTimeString()}): ${relPath} [Reward: ${meta.reward ?? 'N/A'}]`);
+			const newSession = await ort.InferenceSession.create(bestCandidate.path);
 			onnx_session = newSession;
-			current_model_path = latestFile;
-			current_model_mtime = latestMtime;
+			current_model_path = bestCandidate.path;
+			current_model_mtime = bestCandidate.mtimeMs;
+			current_model_meta = meta;
 			console.log(`ONNX model loaded successfully: ${relPath}`);
+
+			if (io_instance) {
+				io_instance.emit('model_update', {
+					model_name: current_model_meta.name,
+					model_reward: current_model_meta.reward,
+					model_duration: current_model_meta.duration,
+					mtime: current_model_mtime
+				});
+			}
 			return true;
 		} catch (err) {
-			console.error(`Failed to load ONNX model ${latestFile}:`, err.message);
+			console.error(`Failed to load ONNX model ${bestCandidate.path}:`, err.message);
 			return false;
 		}
 	}
@@ -82,7 +135,24 @@ async function findAndLoadLatestModel() {
 }
 
 await findAndLoadLatestModel();
-setInterval(findAndLoadLatestModel, 5000);
+setInterval(findAndLoadLatestModel, 1500);
+
+// File watcher on models directory for instant hot-reload
+try {
+	const modelsDir = path.join(__dirname, 'ai_training', 'models');
+	if (fs.existsSync(modelsDir)) {
+		let watchDebounce = null;
+		fs.watch(modelsDir, { recursive: true }, (eventType, filename) => {
+			if (filename && filename.endsWith('.onnx')) {
+				clearTimeout(watchDebounce);
+				watchDebounce = setTimeout(() => {
+					findAndLoadLatestModel();
+				}, 300);
+			}
+		});
+	}
+} catch (e) {}
+
 sim.setModelEnabled(is_model_enabled);
 
 const server = new Server(PORT, __dirname, srv => {
@@ -90,10 +160,15 @@ const server = new Server(PORT, __dirname, srv => {
 	srv.useHTML();
 
 	srv.useSockets((socket, io) => {
+		io_instance = io;
+
 		socket.emit('init', {
 			skeleton: sim.skeleton,
 			is_paused,
 			is_model_enabled,
+			model_name: current_model_meta?.name || null,
+			model_reward: current_model_meta?.reward ?? null,
+			model_duration: current_model_meta?.duration ?? null,
 			target_pose: sim.limits,
 			floor: {
 				x: 600,
@@ -101,6 +176,15 @@ const server = new Server(PORT, __dirname, srv => {
 				width: 2000,
 				height: 200
 			}
+		});
+
+		socket.on('get_model_info', () => {
+			socket.emit('model_update', {
+				model_name: current_model_meta?.name || null,
+				model_reward: current_model_meta?.reward ?? null,
+				model_duration: current_model_meta?.duration ?? null,
+				mtime: current_model_mtime
+			});
 		});
 
 		socket.on('grab', data => {

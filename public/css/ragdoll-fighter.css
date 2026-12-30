@@ -49,6 +49,19 @@
 			border-color: rgba(248, 81, 73, 0.4);
 		}
 
+		& .hud-reward {
+			color: #bc8cff;
+			border-color: rgba(188, 140, 255, 0.4);
+			transition: all 0.3s ease;
+		}
+
+		& .hud-reward.reward-updated {
+			color: #38ef7d;
+			background: rgba(56, 239, 125, 0.2);
+			border-color: #38ef7d;
+			box-shadow: 0 0 10px rgba(56, 239, 125, 0.4);
+		}
+
 		& .hud-hint {
 			color: #8b949e;
 		}

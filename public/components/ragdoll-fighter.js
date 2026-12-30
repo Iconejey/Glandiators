@@ -32,6 +32,8 @@ class RagdollFighter extends CustomComponent {
 			this.is_paused = data.is_paused ?? true;
 			this.is_model_enabled = data.is_model_enabled ?? true;
 			this.target_pose = data.target_pose ?? null;
+			this.model_reward = data.model_reward ?? null;
+			this.model_name = data.model_name ?? null;
 			this.computeBounds();
 			this.initToolbar();
 			this.updateHud();
@@ -61,6 +63,18 @@ class RagdollFighter extends CustomComponent {
 		this.socketListener('model_state', data => {
 			this.is_model_enabled = data.is_model_enabled;
 			this.updateHud();
+		});
+
+		this.socketListener('model_update', data => {
+			this.model_reward = data?.model_reward ?? null;
+			this.model_name = data?.model_name ?? null;
+			this.updateHud();
+
+			const $rew = document.getElementById('hud-reward');
+			if ($rew) {
+				$rew.classList.add('reward-updated');
+				setTimeout(() => $rew.classList.remove('reward-updated'), 1200);
+			}
 		});
 
 		this.socketListener('limits_updated', data => {
@@ -550,6 +564,7 @@ class RagdollFighter extends CustomComponent {
 	updateHud() {
 		const $pause = document.getElementById('hud-pause');
 		const $model = document.getElementById('hud-model');
+		const $reward = document.getElementById('hud-reward');
 		if ($pause) {
 			if (this.is_paused) {
 				$pause.textContent = 'PAUSED [P / Space]';
@@ -566,6 +581,15 @@ class RagdollFighter extends CustomComponent {
 			} else {
 				$model.textContent = 'AI MODEL: OFF (Dumb Ragdoll) [M]';
 				$model.className = 'hud-item hud-model-off';
+			}
+		}
+		if ($reward) {
+			if (this.model_reward !== null && this.model_reward !== undefined) {
+				$reward.textContent = `REWARD: ${this.model_reward}`;
+				$reward.title = `Active Model: ${this.model_name || 'lvl1'}`;
+			} else {
+				$reward.textContent = 'REWARD: --';
+				$reward.title = 'No active model';
 			}
 		}
 	}

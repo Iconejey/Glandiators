@@ -3,6 +3,11 @@ import os
 import sys
 import time
 import argparse
+import glob
+import re
+import math
+import copy
+import socket
 from datetime import datetime
 from collections import deque
 import numpy as np
@@ -52,11 +57,55 @@ def compute_gae(rewards, dones, values, next_value, gamma=0.99, gae_lambda=0.95)
     returns = advantages + values
     return advantages, returns
 
-def train_worker(rank, world_size, args):
+def find_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('', 0))
+        return s.getsockname()[1]
+
+def find_latest_checkpoint(models_dir=None, level=1):
+    if models_dir is None:
+        save_root = os.path.dirname(os.path.abspath(__file__))
+        models_dir = os.path.join(save_root, "models")
+    if not os.path.isdir(models_dir):
+        return None
+
+    pattern = os.path.join(models_dir, f"movement_lvl{level}_*")
+    candidates = []
+    for d in glob.glob(pattern):
+        if os.path.isdir(d):
+            pt_files = glob.glob(os.path.join(d, "*.pt"))
+            for pt in pt_files:
+                try:
+                    mtime = os.path.getmtime(pt)
+                    folder_name = os.path.basename(d)
+                    m = re.match(rf"movement_lvl{level}_(\d+)_(-?\d+)", folder_name)
+                    dur = int(m.group(1)) if m else None
+                    rew = int(m.group(2)) if m else None
+                    candidates.append({
+                        "mtime": mtime,
+                        "pt_path": pt,
+                        "dir": d,
+                        "name": folder_name,
+                        "duration": dur,
+                        "reward": rew,
+                        "level": level
+                    })
+                except OSError:
+                    pass
+    if not candidates:
+        return None
+    # Sort candidates by reward (highest first), tie-breaker newest modification time (mtime)
+    candidates.sort(key=lambda x: (
+        x["reward"] if x["reward"] is not None else -float('inf'),
+        x["mtime"]
+    ), reverse=True)
+    return candidates[0]
+
+def train_worker(rank, world_size, args, port=None):
     is_multi_gpu = world_size > 1
     if is_multi_gpu:
         os.environ['MASTER_ADDR'] = '127.0.0.1'
-        os.environ['MASTER_PORT'] = '29500'
+        os.environ['MASTER_PORT'] = str(port or '29500')
         dist.init_process_group(
             backend='nccl',
             rank=rank,
@@ -67,12 +116,6 @@ def train_worker(rank, world_size, args):
     else:
         device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
-    if rank == 0:
-        print(f"=== Starting AI Movement Model Level {args.movement} Training ===")
-        print(f"GPUs active: {world_size} ({[torch.cuda.get_device_name(i) for i in range(world_size)]})")
-        print(f"Envs per GPU: {args.num_envs} (Total parallel envs: {args.num_envs * world_size})")
-        print(f"Target duration: {args.duration:.1f} minutes")
-
     env = VectorFighterEnv(
         num_envs=args.num_envs,
         xml_path='fighter.xml',
@@ -82,10 +125,44 @@ def train_worker(rank, world_size, args):
 
     model = ActorCritic(obs_dim=env.obs_dim, act_dim=env.act_dim).to(device)
 
+    # Resume from latest level checkpoint if available
+    resumed_info = None
+    if not getattr(args, 'no_resume', False):
+        latest = find_latest_checkpoint(level=args.movement)
+        if latest is not None:
+            try:
+                state_dict = torch.load(latest['pt_path'], map_location=device)
+                model.load_state_dict(state_dict)
+                resumed_info = latest
+            except Exception as e:
+                if rank == 0:
+                    print(f"[Warning] Failed to load checkpoint {latest['pt_path']}: {e}")
+
     # Broadcast initial parameters from rank 0 to all workers
     if is_multi_gpu:
         for p in model.parameters():
             dist.broadcast(p.data, src=0)
+
+    if rank == 0:
+        print("\n" + "=" * 70)
+        print(f"=== Starting AI Movement Model Level {args.movement} Training ===")
+        print(f"GPUs active: {world_size} ({[torch.cuda.get_device_name(i) for i in range(world_size)]})")
+        print(f"Envs per GPU: {args.num_envs} (Total parallel envs: {args.num_envs * world_size})")
+        print(f"Target duration: {args.duration:.1f} minutes")
+        if resumed_info is not None:
+            m_name = resumed_info['name']
+            m_rew = resumed_info.get('reward', 'N/A')
+            m_dur = resumed_info.get('duration', 'N/A')
+            print(f"[Level {args.movement}] Resuming from latest model: {m_name}")
+            print(f"          Checkpoint: {resumed_info['pt_path']}")
+            print(f"          Previous Reward: {m_rew} | Previous Duration: {m_dur}m")
+        else:
+            print(f"[Level {args.movement}] No previous model found. Initializing new model.")
+
+        if getattr(args, 'chunk_info', None) is not None:
+            c = args.chunk_info
+            print(f"[Chunk]   Executing Chunk {c['chunk_idx']}/{c['total_chunks']} ({c['chunk_duration']:.1f}m) -> Cumulative: {c['cumulative_min']:.1f}m / {c['total_duration']:.1f}m")
+        print("=" * 70 + "\n")
 
     optimizer = optim.Adam(model.parameters(), lr=args.lr, eps=1e-5)
 
@@ -106,7 +183,14 @@ def train_worker(rank, world_size, args):
     ep_returns_queue = deque(maxlen=100)
     ep_lengths_queue = deque(maxlen=100)
 
-    best_reward = -float('inf')
+    # Reward tracking and preservation baseline
+    baseline_reward = float(resumed_info['reward']) if (resumed_info and resumed_info.get('reward') is not None) else None
+    if baseline_reward is not None:
+        best_reward = baseline_reward
+    else:
+        best_reward = -float('inf')
+
+    chunk_peak_reward = -float('inf')
     best_model_state = None
     best_iteration = 0
 
@@ -227,8 +311,15 @@ def train_worker(rank, world_size, args):
 
         # Track best reward and maintain best checkpoint
         current_metric = mean_ep_rew if len(ep_returns_queue) > 0 else mean_step_reward
+        if current_metric > chunk_peak_reward:
+            chunk_peak_reward = current_metric
+
         is_best = False
-        if current_metric > best_reward:
+        can_evaluate_best = True
+        if baseline_reward is not None and len(ep_returns_queue) < min(5, args.num_envs):
+            can_evaluate_best = False
+
+        if can_evaluate_best and current_metric > best_reward:
             best_reward = current_metric
             best_iteration = iteration
             is_best = True
@@ -248,35 +339,67 @@ def train_worker(rank, world_size, args):
         if args.max_iterations and iteration >= args.max_iterations:
             break
 
-    # Save only the best result from Rank 0
+    # Save only if this chunk improves upon the previous best reward (from Rank 0)
     if rank == 0:
-        if best_model_state is not None:
-            model.load_state_dict(best_model_state)
-            print(f"\nRestored best checkpoint from Iteration {best_iteration} (Reward: {best_reward:.2f})")
-        else:
-            best_reward = mean_ep_rew if len(ep_returns_queue) > 0 else rew_buf.mean().item()
-
         save_root = os.path.dirname(os.path.abspath(__file__))
-        dur_val = int(args.duration) if float(args.duration).is_integer() else args.duration
-        rew_val = int(round(best_reward))
+        if getattr(args, 'chunk_info', None) is not None:
+            dur_val = int(round(args.chunk_info['cumulative_min']))
+        else:
+            dur_val = int(round(args.duration))
 
-        folder_name = f"movement_lvl1_{dur_val}_{rew_val}"
-        target_dir = os.path.join(save_root, "models", folder_name)
-        os.makedirs(target_dir, exist_ok=True)
+        # Check if this run/chunk improved upon the previous best
+        improved = (best_model_state is not None)
+        if baseline_reward is not None:
+            prev_rew_int = int(round(baseline_reward))
+            new_rew_int = int(round(best_reward))
+            if new_rew_int <= prev_rew_int:
+                improved = False
 
-        onnx_filename = f"{folder_name}.onnx"
-        onnx_filepath = os.path.join(target_dir, onnx_filename)
-        pt_filename = f"{folder_name}.pt"
-        pt_filepath = os.path.join(target_dir, pt_filename)
+        if improved:
+            model.load_state_dict(best_model_state)
+            rew_val = int(round(best_reward))
 
-        torch.save(model.state_dict(), pt_filepath)
-        print(f"Saved best PyTorch model weights to: {pt_filepath}")
+            folder_name = f"movement_lvl1_{dur_val}_{rew_val}"
+            target_dir = os.path.join(save_root, "models", folder_name)
+            os.makedirs(target_dir, exist_ok=True)
 
-        # Export ONNX model for best checkpoint only
-        export_to_onnx(model, onnx_filepath)
-        print(f"Exported best ONNX model to: {onnx_filepath}")
-        print(f"Output folder: {target_dir}")
-        print("=== Training session finished successfully ===")
+            onnx_filename = f"{folder_name}.onnx"
+            onnx_filepath = os.path.join(target_dir, onnx_filename)
+            pt_filename = f"{folder_name}.pt"
+            pt_filepath = os.path.join(target_dir, pt_filename)
+
+            torch.save(model.state_dict(), pt_filepath)
+            print("\n" + "=" * 70)
+            print(f"[New Best Checkpoint] Iteration {best_iteration} achieved reward {best_reward:.2f}")
+            if baseline_reward is not None:
+                print(f"[New Best Checkpoint] Improved over baseline: {baseline_reward:.2f} -> {best_reward:.2f} (+{best_reward - baseline_reward:.2f})")
+            print(f"[New Best Checkpoint] Saved PyTorch weights: {pt_filepath}")
+
+            # Export ONNX model for best checkpoint only
+            export_to_onnx(model, onnx_filepath)
+            print(f"[New Best Checkpoint] Exported ONNX model: {onnx_filepath}")
+            print(f"[New Best Checkpoint] Saved to directory: {target_dir}")
+            print("=" * 70)
+        else:
+            print("\n" + "=" * 70)
+            if resumed_info is not None:
+                print(f"[Preserve Best Checkpoint] Chunk peak reward ({chunk_peak_reward:.2f}) did not exceed previous best ({baseline_reward:.2f}).")
+                print(f"[Preserve Best Checkpoint] Preserving existing best model: {resumed_info['name']}")
+                print(f"[Preserve Best Checkpoint] No inferior model written to disk. Regression prevented.")
+            else:
+                # Fresh run without previous model, but no improvement over -inf
+                if best_model_state is not None:
+                    model.load_state_dict(best_model_state)
+                rew_val = int(round(best_reward if best_reward != -float('inf') else 0))
+                folder_name = f"movement_lvl1_{dur_val}_{rew_val}"
+                target_dir = os.path.join(save_root, "models", folder_name)
+                os.makedirs(target_dir, exist_ok=True)
+                onnx_filepath = os.path.join(target_dir, f"{folder_name}.onnx")
+                pt_filepath = os.path.join(target_dir, f"{folder_name}.pt")
+                torch.save(model.state_dict(), pt_filepath)
+                export_to_onnx(model, onnx_filepath)
+                print(f"[Initial Model] Saved initial baseline model to: {target_dir}")
+            print("=" * 70)
 
     if is_multi_gpu:
         dist.destroy_process_group()
@@ -285,8 +408,11 @@ def train_worker(rank, world_size, args):
 def main():
     parser = argparse.ArgumentParser(description="Glandiators AI Movement Model Level 1 Training")
     parser.add_argument("duration_pos", nargs="?", type=float, default=None, help="Training duration in minutes (positional)")
+    parser.add_argument("chunk_pos", nargs="?", type=float, default=None, help="Chunk duration in minutes (positional)")
     parser.add_argument("--movement", type=int, default=1, help="Movement model level (default: 1)")
     parser.add_argument("--duration", type=float, default=10.0, help="Training duration in minutes (default: 10)")
+    parser.add_argument("--chunk", type=float, default=None, help="Chunk duration in minutes (default: None)")
+    parser.add_argument("--no_resume", "--no-resume", action="store_true", help="Start fresh without loading latest model")
     parser.add_argument("--num_envs", type=int, default=64, help="Number of parallel environments per GPU (default: 64)")
     parser.add_argument("--n_steps", type=int, default=128, help="Rollout steps per iteration (default: 128)")
     parser.add_argument("--lr", type=float, default=3e-4, help="Learning rate (default: 3e-4)")
@@ -305,20 +431,65 @@ def main():
 
     if args.duration_pos is not None:
         args.duration = args.duration_pos
+    if args.chunk_pos is not None:
+        args.chunk = args.chunk_pos
 
+    total_duration = args.duration
+    chunk_size = args.chunk
     gpu_count = torch.cuda.device_count()
-    if gpu_count >= 2 and not args.single_gpu:
-        world_size = 2
-        print(f"Dual-GPU setup detected ({gpu_count} GPUs). Spawning {world_size} distributed training workers...")
-        mp.spawn(
-            train_worker,
-            args=(world_size, args),
-            nprocs=world_size,
-            join=True
-        )
+    world_size = 2 if (gpu_count >= 2 and not args.single_gpu) else 1
+
+    # Chunked training mode: split total duration into chunks
+    if chunk_size is not None and chunk_size > 0 and chunk_size < total_duration:
+        num_chunks = int(math.ceil(total_duration / chunk_size))
+        print("\n" + "=" * 70)
+        print(f" [Chunked Training Mode]")
+        print(f" Total Duration : {total_duration:.1f} minutes")
+        print(f" Chunk Duration : {chunk_size:.1f} minutes")
+        print(f" Planned Chunks : {num_chunks}")
+        print("=" * 70 + "\n")
+
+        for c_idx in range(1, num_chunks + 1):
+            c_dur = min(chunk_size, total_duration - (c_idx - 1) * chunk_size)
+            c_cum = min(total_duration, c_idx * chunk_size)
+
+            chunk_args = copy.deepcopy(args)
+            chunk_args.duration = c_dur
+            chunk_args.chunk_info = {
+                "chunk_idx": c_idx,
+                "total_chunks": num_chunks,
+                "chunk_duration": c_dur,
+                "cumulative_min": c_cum,
+                "total_duration": total_duration
+            }
+
+            port = find_free_port() if world_size > 1 else None
+
+            if world_size > 1:
+                mp.spawn(
+                    train_worker,
+                    args=(world_size, chunk_args, port),
+                    nprocs=world_size,
+                    join=True
+                )
+            else:
+                train_worker(rank=0, world_size=1, args=chunk_args, port=port)
+
+            print(f"\n>>> Chunk {c_idx}/{num_chunks} completed. Ready for next chunk.\n")
     else:
-        print(f"Running single-worker mode (GPUs detected: {gpu_count})...")
-        train_worker(rank=0, world_size=1, args=args)
+        # Straight single-chunk run
+        port = find_free_port() if world_size > 1 else None
+        if world_size > 1:
+            print(f"Dual-GPU setup detected ({gpu_count} GPUs). Spawning {world_size} distributed training workers...")
+            mp.spawn(
+                train_worker,
+                args=(world_size, args, port),
+                nprocs=world_size,
+                join=True
+            )
+        else:
+            print(f"Running single-worker mode (GPUs detected: {gpu_count})...")
+            train_worker(rank=0, world_size=1, args=args, port=port)
 
 if __name__ == "__main__":
     main()
