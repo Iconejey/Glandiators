@@ -308,6 +308,9 @@ export class MujocoSimulation {
 		if (!this.model || !this.data || !this.data.qfrc_applied) return;
 
 		for (const [name, jid] of Object.entries(this.jointIds)) {
+			// Skip unlimited root DOFs (root_x, root_z, root_rot) so the pelvis has no artificial tether
+			if (this.model.jnt_limited && !this.model.jnt_limited[jid]) continue;
+
 			const qposAdr = this.model.jnt_qposadr[jid];
 			const dofAdr = this.model.jnt_dofadr[jid];
 			if (qposAdr === undefined || dofAdr === undefined) continue;

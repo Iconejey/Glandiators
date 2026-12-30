@@ -116,11 +116,25 @@ def train_worker(rank, world_size, args, port=None):
     else:
         device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
+    stage = getattr(args, 'stage', 1)
+    torque_mult = getattr(args, 'torque_mult', None)
+
+    # In chunked mode: calculate Strong-to-Weak curriculum torque multiplier if stage 1 and not manually overridden
+    if stage == 1 and torque_mult is None and getattr(args, 'chunk_info', None) is not None:
+        c = args.chunk_info
+        start_torque = 2.0
+        min_torque = 1.0
+        chunk_ratio = (c['chunk_idx'] - 1) / max(1, c['total_chunks'] - 1)
+        torque_mult = start_torque - (start_torque - min_torque) * chunk_ratio
+
     env = VectorFighterEnv(
         num_envs=args.num_envs,
         xml_path='fighter.xml',
         device=device,
-        max_episode_steps=500
+        max_episode_steps=360,
+        movement_level=args.movement,
+        stage=stage,
+        torque_multiplier=torque_mult
     )
 
     model = ActorCritic(obs_dim=env.obs_dim, act_dim=env.act_dim).to(device)
@@ -149,6 +163,9 @@ def train_worker(rank, world_size, args, port=None):
         print(f"GPUs active: {world_size} ({[torch.cuda.get_device_name(i) for i in range(world_size)]})")
         print(f"Envs per GPU: {args.num_envs} (Total parallel envs: {args.num_envs * world_size})")
         print(f"Target duration: {args.duration:.1f} minutes")
+        stage_name = "Stage 1 (Discovery)" if stage == 1 else "Stage 2 (Regularization)"
+        print(f"Curriculum Stage: {stage} [{stage_name}]")
+        print(f"Torque Multiplier: {env.torque_multiplier:.2f}x (Actuator limits scaled)")
         if resumed_info is not None:
             m_name = resumed_info['name']
             m_rew = resumed_info.get('reward', 'N/A')
@@ -431,6 +448,8 @@ def main():
     parser.add_argument("--log_interval", "--log-interval", type=int, default=1, help="Log interval in iterations (default: 1)")
     parser.add_argument("--max_iterations", "--max-iterations", type=int, default=None, help="Optional max iterations cutoff")
     parser.add_argument("--single_gpu", "--single-gpu", action="store_true", help="Force single-GPU mode even if 2 GPUs detected")
+    parser.add_argument("--stage", type=int, choices=[1, 2], default=1, help="Curriculum stage: 1 (Discovery with elevated torque) or 2 (Regularization & tracking)")
+    parser.add_argument("--torque_mult", "--torque-mult", type=float, default=None, help="Actuator torque multiplier (default: 2.0 for stage 1, 1.0 for stage 2)")
     args = parser.parse_args()
 
     if args.duration_pos is not None:

@@ -6,10 +6,12 @@ import torch
 import mujoco
 
 class VectorFighterEnv:
-    def __init__(self, num_envs=64, xml_path='fighter.xml', device='cuda:0', max_episode_steps=500):
+    def __init__(self, num_envs=64, xml_path='fighter.xml', device='cuda:0', max_episode_steps=500, movement_level=1, stage=1, torque_multiplier=None):
         self.num_envs = num_envs
         self.device = torch.device(device)
         self.max_episode_steps = max_episode_steps
+        self.movement_level = movement_level
+        self.stage = stage
 
         # Load spec files
         root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,6 +26,14 @@ class VectorFighterEnv:
 
         self.model = mujoco.MjModel.from_xml_path(xml_full_path)
         self.datas = [mujoco.MjData(self.model) for _ in range(num_envs)]
+
+        # Strong-to-Weak Torque Limits Curriculum
+        self.base_actuator_forcerange = self.model.actuator_forcerange.copy()
+        if torque_multiplier is None:
+            self.torque_multiplier = 2.0 if self.stage == 1 else 1.0
+        else:
+            self.torque_multiplier = float(torque_multiplier)
+        self.set_torque_multiplier(self.torque_multiplier)
 
         self.ordered_joints = [
             'neck', 'spine', 'front_shoulder', 'front_elbow', 'back_shoulder',
@@ -48,6 +58,7 @@ class VectorFighterEnv:
 
         self.waist_id = self.body_ids['waist']
         self.torso_id = self.body_ids['torso']
+        self.head_id = self.body_ids['head']
         self.front_lowerleg_id = self.body_ids['front_lowerleg']
         self.back_lowerleg_id = self.body_ids['back_lowerleg']
 
@@ -95,6 +106,7 @@ class VectorFighterEnv:
         self.commands = np.zeros((num_envs, 3), dtype=np.float32) # [vx, h, jump]
         self.cmd_timer = np.zeros(num_envs, dtype=np.int32)
         self.prev_actions = np.zeros((num_envs, 10), dtype=np.float32)
+        self.prev_waist_z = np.zeros(num_envs, dtype=np.float32)
 
         # Perturbation state for dynamic balance recovery training
         self.perturb_timer = np.random.randint(30, 80, size=num_envs).astype(np.int32)
@@ -104,13 +116,25 @@ class VectorFighterEnv:
         self.obs_dim = 31
         self.act_dim = 10
 
+    def set_torque_multiplier(self, mult):
+        """Set the actuator torque limit multiplier (Strong-to-Weak curriculum)."""
+        self.torque_multiplier = float(mult)
+        clamped = max(0.5, min(3.0, self.torque_multiplier))
+        self.model.actuator_forcerange[:] = self.base_actuator_forcerange * clamped
+
+    def sample_torque_variation(self):
+        """Curriculum variation: samples torque multiplier via N(beta, 0.04) for smooth transitions."""
+        noisy_mult = float(np.random.normal(self.torque_multiplier, 0.04))
+        clamped = max(0.5, min(3.0, noisy_mult))
+        self.model.actuator_forcerange[:] = self.base_actuator_forcerange * clamped
+
     def _sample_command(self, env_idx):
-        # Level 1 commands:
-        # 0: stand idle
-        # 1: move right
-        # 2: move left
-        # 3: crouch
-        # 4: jump
+        if self.movement_level == 1:
+            # Level 1 is fall recovery & maintaining standing guard position still
+            self.commands[env_idx] = [0.0, 0.8656, 0.0]
+            self.cmd_timer[env_idx] = 999999
+            return
+
         cmd_type = np.random.choice([0, 1, 2, 3, 4], p=[0.35, 0.20, 0.20, 0.15, 0.10])
         if cmd_type == 0:
             self.commands[env_idx] = [0.0, 0.8656, 0.0]
@@ -129,6 +153,9 @@ class VectorFighterEnv:
         if env_ids is None:
             env_ids = list(range(self.num_envs))
 
+        if len(env_ids) == self.num_envs:
+            self.sample_torque_variation()
+
         for idx in env_ids:
             d = self.datas[idx]
             d.qpos.fill(0)
@@ -138,13 +165,12 @@ class VectorFighterEnv:
             if d.xfrc_applied is not None:
                 d.xfrc_applied.fill(0)
 
-            # Sample reset mode:
-            # 0: Supine (laying on back) 25%
-            # 1: Prone (laying on stomach/chest) 25%
-            # 2: Inverted (upside down drop) 15%
-            # 3: Crouching / kneeling 15%
-            # 4: Standing guard 20%
-            mode = np.random.choice([0, 1, 2, 3, 4], p=[0.25, 0.25, 0.15, 0.15, 0.20])
+            # Sample reset mode
+            if self.movement_level == 1:
+                # Fall recovery distribution: 40% supine, 30% prone, 15% inverted, 10% crouch, 5% guard RSI
+                mode = np.random.choice([0, 1, 2, 3, 4], p=[0.40, 0.30, 0.15, 0.10, 0.05])
+            else:
+                mode = np.random.choice([0, 1, 2, 3, 4], p=[0.25, 0.25, 0.15, 0.15, 0.20])
 
             # Horizontal position slight random jitter
             d.qpos[0] = np.random.uniform(-0.3, 0.3)
@@ -154,27 +180,30 @@ class VectorFighterEnv:
                 d.qpos[2] = -1.57 + np.random.uniform(-0.25, 0.25)
                 for i, jname in enumerate(self.ordered_joints):
                     adr = self.joint_qposadr[jname]
-                    d.qpos[adr] = np.random.uniform(self.joint_mins[i] * 0.3, self.joint_maxs[i] * 0.3)
+                    d.qpos[adr] = np.random.uniform(self.joint_mins[i] * 0.6, self.joint_maxs[i] * 0.6)
+                d.qvel[2] = np.random.uniform(-0.5, 0.5)
                 self.commands[idx] = [0.0, 0.8656, 0.0]
-                self.cmd_timer[idx] = np.random.randint(90, 200)
+                self.cmd_timer[idx] = 999999 if self.movement_level == 1 else np.random.randint(90, 200)
 
             elif mode == 1:  # Prone (laying flat on stomach/chest on floor)
                 d.qpos[1] = -0.65 + np.random.uniform(-0.02, 0.02)
                 d.qpos[2] = 1.57 + np.random.uniform(-0.25, 0.25)
                 for i, jname in enumerate(self.ordered_joints):
                     adr = self.joint_qposadr[jname]
-                    d.qpos[adr] = np.random.uniform(self.joint_mins[i] * 0.3, self.joint_maxs[i] * 0.3)
+                    d.qpos[adr] = np.random.uniform(self.joint_mins[i] * 0.6, self.joint_maxs[i] * 0.6)
+                d.qvel[2] = np.random.uniform(-0.5, 0.5)
                 self.commands[idx] = [0.0, 0.8656, 0.0]
-                self.cmd_timer[idx] = np.random.randint(90, 200)
+                self.cmd_timer[idx] = 999999 if self.movement_level == 1 else np.random.randint(90, 200)
 
             elif mode == 2:  # Inverted (upside down / aerial tumble)
                 d.qpos[1] = 0.05 + np.random.uniform(-0.03, 0.03)
                 d.qpos[2] = (np.pi if np.random.rand() > 0.5 else -np.pi) + np.random.uniform(-0.3, 0.3)
                 for i, jname in enumerate(self.ordered_joints):
                     adr = self.joint_qposadr[jname]
-                    d.qpos[adr] = np.random.uniform(self.joint_mins[i] * 0.4, self.joint_maxs[i] * 0.4)
+                    d.qpos[adr] = np.random.uniform(self.joint_mins[i] * 0.5, self.joint_maxs[i] * 0.5)
+                d.qvel[2] = np.random.uniform(-0.5, 0.5)
                 self.commands[idx] = [0.0, 0.8656, 0.0]
-                self.cmd_timer[idx] = np.random.randint(90, 200)
+                self.cmd_timer[idx] = 999999 if self.movement_level == 1 else np.random.randint(90, 200)
 
             elif mode == 3:  # Crouched / low stance
                 d.qpos[1] = -0.25 + np.random.uniform(-0.03, 0.03)
@@ -189,7 +218,7 @@ class VectorFighterEnv:
                         val = self.joint_defs[i] + np.random.uniform(-0.1, 0.1)
                     d.qpos[adr] = np.clip(val, self.joint_mins[i], self.joint_maxs[i])
                 self.commands[idx] = [0.0, 0.8656, 0.0]
-                self.cmd_timer[idx] = np.random.randint(90, 200)
+                self.cmd_timer[idx] = 999999 if self.movement_level == 1 else np.random.randint(90, 200)
 
             else:  # Standing guard
                 d.qpos[1] = 0.0134 + np.random.uniform(-0.008, 0.008)
@@ -199,7 +228,11 @@ class VectorFighterEnv:
                     def_val = self.joint_defs[i]
                     noise = np.random.uniform(-0.04, 0.04)
                     d.qpos[adr] = np.clip(def_val + noise, self.joint_mins[i], self.joint_maxs[i])
-                self._sample_command(idx)
+                if self.movement_level == 1:
+                    self.commands[idx] = [0.0, 0.8656, 0.0]
+                    self.cmd_timer[idx] = 999999
+                else:
+                    self._sample_command(idx)
 
             # Match initial actuator ctrl to qpos
             for i, jname in enumerate(self.ordered_joints):
@@ -214,6 +247,7 @@ class VectorFighterEnv:
             self.perturb_steps[idx] = 0
             self.perturb_force[idx] = 0.0
             mujoco.mj_forward(self.model, d)
+            self.prev_waist_z[idx] = float(d.xpos[self.waist_id, 2])
 
         return self.get_observations()
 
@@ -306,25 +340,21 @@ class VectorFighterEnv:
             # Physics substeps (4 * 0.004s = 0.016s)
             d.xfrc_applied.fill(0)
 
-            # 1. Virtual Assist upward force on waist during ground recovery (spec: doc/Fighters, Physics & AI.md)
-            waist_z_curr = d.xpos[self.waist_id, 2]
-            if waist_z_curr < 0.75:
-                assist_fz = 260.0 * max(0.0, 1.0 - (waist_z_curr / 0.75))
-                d.xfrc_applied[self.waist_id, 2] = assist_fz
-
-            # 2. Push Perturbation force on torso to train dynamic balance & stepping recovery
-            if waist_z_curr >= 0.70:
-                if self.perturb_steps[i] > 0:
-                    d.xfrc_applied[self.torso_id, 0] = self.perturb_force[i]
-                    self.perturb_steps[i] -= 1
-                else:
-                    self.perturb_timer[i] -= 1
-                    if self.perturb_timer[i] <= 0:
-                        if np.random.rand() < 0.5:
-                            direction = np.random.choice([-1.0, 1.0])
-                            self.perturb_force[i] = direction * np.random.uniform(350.0, 650.0)
-                            self.perturb_steps[i] = np.random.randint(2, 6)
-                        self.perturb_timer[i] = np.random.randint(40, 90)
+            # For Level 1: no artificial lift forces and no push perturbations (Strong-to-Weak torque curriculum handles exploration)
+            if self.movement_level > 1:
+                waist_z_curr = d.xpos[self.waist_id, 2]
+                if waist_z_curr >= 0.70:
+                    if self.perturb_steps[i] > 0:
+                        d.xfrc_applied[self.torso_id, 0] = self.perturb_force[i]
+                        self.perturb_steps[i] -= 1
+                    else:
+                        self.perturb_timer[i] -= 1
+                        if self.perturb_timer[i] <= 0:
+                            if np.random.rand() < 0.5:
+                                direction = np.random.choice([-1.0, 1.0])
+                                self.perturb_force[i] = direction * np.random.uniform(350.0, 650.0)
+                                self.perturb_steps[i] = np.random.randint(2, 6)
+                            self.perturb_timer[i] = np.random.randint(40, 90)
 
             for _ in range(4):
                 mujoco.mj_step(self.model, d)
@@ -334,156 +364,12 @@ class VectorFighterEnv:
             if self.cmd_timer[i] <= 0:
                 self._sample_command(i)
 
-            # Compute rewards
-            waist_z = d.xpos[self.waist_id, 2]
-            vx = d.qvel[0]
-            vz = d.qvel[1]
-            mat = d.xmat[self.torso_id].reshape(3, 3)
-            torso_up_z = mat[2, 2]
-
-            cmd_vx = self.commands[i, 0]
-            cmd_h = self.commands[i, 1]
-            cmd_jump = self.commands[i, 2]
-
-            is_grounded = waist_z < 0.60
-
-            # 1. Torso Uprightness Reward:
-            # Full 1.5 when upright (torso_up_z = 1.0), 0.25 when lying flat (0.0), 0 when inverted (-1.0)
-            r_upright = 1.0 * max(0.0, torso_up_z) + 0.5 * max(0.0, (torso_up_z + 1.0) * 0.5)
-
-            # 2. Stand-Up Upward Height Progression (continuous gradient from ground to standing)
-            h_ratio = np.clip((waist_z - 0.22) / (0.8656 - 0.22), 0.0, 1.0)
-            r_height_prog = 2.0 * h_ratio
-            r_height_fine = 1.5 * math.exp(-20.0 * ((waist_z - cmd_h) ** 2))
-            r_height = r_height_prog + r_height_fine
-
-            # 3. Upward velocity bonus (encourages explosive push-off from ground)
-            r_upward_vel = 1.2 * np.clip(vz, 0.0, 2.0) if waist_z < 0.80 else 0.0
-
-            # 4. Scrambling / active push activity on floor (breaks the floor freeze trap!)
-            # When lying flat, actively moving limbs is rewarded
-            joint_speed = float(np.mean(np.abs(d.qvel[6:])))
-            r_activity = 0.4 * float(np.clip(joint_speed, 0.0, 3.0)) if is_grounded else 0.0
-
-            # 4b. Anti-Freeze Stagnation Penalty on floor: actively punish freezing/playing dead
-            r_stagnation = 0.0
-            if is_grounded:
-                body_speed = float(math.hypot(vx, vz))
-                if body_speed < 0.06 and joint_speed < 0.4:
-                    r_stagnation = -1.5
-
-            # 5. Floor contact checks
-            front_foot_contact = False
-            back_foot_contact = False
-            knee_contact = False
-            torso_contact = False
-            for c_idx in range(d.ncon):
-                c = d.contact[c_idx]
-                if c.geom1 == self.floor_geom_id:
-                    og = c.geom2
-                elif c.geom2 == self.floor_geom_id:
-                    og = c.geom1
-                else:
-                    continue
-                if og == self.front_foot_geom_id:
-                    front_foot_contact = True
-                elif og == self.back_foot_geom_id:
-                    back_foot_contact = True
-                elif og in (self.front_shin_geom_id, self.back_shin_geom_id, self.front_thigh_geom_id, self.back_thigh_geom_id):
-                    knee_contact = True
-                elif og in (self.waist_geom_id, self.torso_geom_id, self.head_geom_id):
-                    torso_contact = True
-
-            # 6. Stance shaping: two-foot standing bonus vs anti-kneeling penalties
-            # Only active when agent is elevated off the floor (waist_z > 0.45m)
-            r_stance = 0.0
-            if waist_z > 0.45:
-                # Two-foot standing bonus (+0.5 per foot planted)
-                if front_foot_contact:
-                    r_stance += 0.5
-                if back_foot_contact:
-                    r_stance += 0.5
-                # Anti-kneeling penalty: breaks resting back knee on floor!
-                if knee_contact:
-                    r_stance -= 1.5
-                # Low knee penalty: knee anchor near floor
-                front_knee_z = d.xanchor[self.front_knee_jnt_id, 2]
-                back_knee_z = d.xanchor[self.back_knee_jnt_id, 2]
-                if front_knee_z < 0.14 or back_knee_z < 0.14:
-                    r_stance -= 1.0
-                # Body contact penalty when elevated
-                if torso_contact:
-                    r_stance -= 1.0
-
-            # 7. Foot Base Support Polygon (Stepping & Balance Recovery Reflex):
-            # When standing, reward keeping feet positioned so that waist (center of mass) is between the feet
-            r_balance_support = 0.0
-            if waist_z >= 0.65:
-                ff_x = d.geom_xpos[self.front_foot_geom_id, 0]
-                bf_x = d.geom_xpos[self.back_foot_geom_id, 0]
-                min_fx = min(ff_x, bf_x) - 0.04
-                max_fx = max(ff_x, bf_x) + 0.04
-                waist_x = d.xpos[self.waist_id, 0]
-                if min_fx <= waist_x <= max_fx:
-                    r_balance_support = 1.0
-                else:
-                    dist = min(abs(waist_x - min_fx), abs(waist_x - max_fx))
-                    r_balance_support = 1.0 * math.exp(-25.0 * (dist ** 2))
-
-            # 8. Guard posture reward: maintain guard arms when upright and standing
-            r_guard = 0.0
-            if waist_z > 0.70 and torso_up_z > 0.6:
-                upper_q = d.qpos[self.upper_joint_adrs]
-                err_sq = float(np.mean((upper_q - self.upper_joint_defs) ** 2))
-                r_guard = 1.0 * math.exp(-4.0 * err_sq)
-
-            # 9. Velocity tracking (horizontal command tracking when standing)
-            r_vel = 0.0
-            if waist_z > 0.65:
-                r_vel = 1.0 * math.exp(-3.0 * ((vx - cmd_vx) ** 2))
-
-            # 10. Jump reward
-            r_jump = 0.0
-            if cmd_jump > 0.5 and waist_z > 0.70:
-                r_jump = 2.0 * max(0.0, vz) + 2.0 * max(0.0, waist_z - 0.8656)
-
-            # 11. Energy / effort and action rate penalties
-            # Only penalize effort when standing! On the ground, exploration & max torque are free
-            if not is_grounded:
-                r_action = -0.01 * float(np.sum(a_smoothed ** 2))
-                r_rate = -0.01 * float(np.sum(act_diff ** 2))
-            else:
-                r_action = 0.0
-                r_rate = 0.0
-
-            # 12. Low-velocity stability bonus (deadzone) once guard pose is reached
-            r_stability = 0.0
-            if waist_z > 0.80 and torso_up_z > 0.7:
-                r_stability = 0.5 * math.exp(-4.0 * (vx ** 2 + vz ** 2))
-
-            # 13. Joint limit soft-barrier penalty: prevents mechanical stop exploitation
-            q_joints = d.qpos[self.joint_qpos_adrs]
-            lower_viol = np.maximum(0.0, (self.joint_mins + self.joint_limit_buffers) - q_joints) / self.joint_limit_buffers
-            upper_viol = np.maximum(0.0, q_joints - (self.joint_maxs - self.joint_limit_buffers)) / self.joint_limit_buffers
-            r_joint_limit = -self.joint_limit_weight * float(np.sum(lower_viol ** 2 + upper_viol ** 2))
-
-            # 13b. Action Anti-Saturation Penalty: prevent Tanh saturation (|a| > 0.85) and vanishing gradients
-            sat_excess = np.maximum(0.0, np.abs(a_env) - 0.85)
-            r_saturation = -2.0 * float(np.sum(sat_excess ** 2))
-
-            # 14. Alive bonus: strictly conditioned on waist height (0 on floor, 2.0 when standing)
-            # This completely eliminates paying the agent to lie still on the ground!
-            r_alive = 2.0 * float(np.clip((waist_z - 0.20) / (0.8656 - 0.20), 0.0, 1.0))
-
-            step_reward = (
-                r_alive + r_upright + r_height + r_upward_vel + r_activity + r_stagnation +
-                r_stance + r_balance_support + r_guard + r_stability + r_vel + r_jump +
-                r_action + r_rate + r_joint_limit + r_saturation
-            )
+            step_reward = self._compute_reward(i, d, a_smoothed, act_diff)
 
             # Termination:
             # DO NOT terminate on ground contact! Allow agent to roll, push, and get up.
             # Terminate only on physics blowup/NaN, extreme out-of-bounds, or max episode steps.
+            waist_z = d.xpos[self.waist_id, 2]
             is_unstable = not np.isfinite(d.qpos).all() or not np.isfinite(d.qvel).all()
             is_oob = waist_z > 2.5 or abs(d.qpos[0]) > 8.0
 
@@ -511,3 +397,112 @@ class VectorFighterEnv:
         dones_tensor = torch.from_numpy(dones).to(self.device)
 
         return next_obs, rewards_tensor, dones_tensor, {'completed': completed_episodes}
+
+    def _compute_reward(self, i, d, a_smoothed, act_diff):
+        waist_z = float(d.xpos[self.waist_id, 2])
+        head_z = float(d.xpos[self.head_id, 2])
+        vx = float(d.qvel[0])
+        vz = float(d.qvel[1])
+
+        mat = d.xmat[self.torso_id].reshape(3, 3)
+        torso_up_z = float(mat[2, 2])       # +1.0 = upright, 0.0 = horizontal, -1.0 = inverted
+        torso_facing_z = float(mat[2, 0])   # +1.0 = chest facing up (supine), -1.0 = chest facing down (prone)
+
+        # Foot contacts with floor
+        front_foot_contact = False
+        back_foot_contact = False
+        for c_idx in range(d.ncon):
+            c = d.contact[c_idx]
+            if c.geom1 == self.floor_geom_id:
+                og = c.geom2
+            elif c.geom2 == self.floor_geom_id:
+                og = c.geom1
+            else:
+                continue
+            if og == self.front_foot_geom_id:
+                front_foot_contact = True
+            elif og == self.back_foot_geom_id:
+                back_foot_contact = True
+
+        feet_contact = front_foot_contact or back_foot_contact
+        ff_z = float(d.geom_xpos[self.front_foot_geom_id, 2])
+        bf_z = float(d.geom_xpos[self.back_foot_geom_id, 2])
+        min_foot_z = min(ff_z, bf_z)
+
+        # Sub-task 1: Rolling Over (Prone -> Supine)
+        # When lying chest-down on the floor, reward rotating toward supine (facing +Z)
+        if torso_facing_z < 0.1 and waist_z < 0.65:
+            r_roll = 1.5 * max(0.0, (torso_facing_z + 1.0) * 0.5)
+        else:
+            r_roll = 1.5
+
+        # Sub-task 2: Getting Up (Supine -> Standing Guard)
+        # 1. Exponential base and head height rewards
+        target_waist = 0.8656
+        target_head = 1.45
+        norm_waist = float(np.clip(waist_z / target_waist, 0.0, 1.0))
+        norm_head = float(np.clip(head_z / target_head, 0.0, 1.0))
+        r_h_base = 2.5 * (math.exp(norm_waist) - 1.0) / (math.e - 1.0)
+        r_h_head = 1.5 * (math.exp(norm_head) - 1.0) / (math.e - 1.0)
+        r_height = r_h_base + r_h_head
+
+        # 2. Binary vertical progress bonus (Delta h_base > 0)
+        delta_h = waist_z - self.prev_waist_z[i]
+        r_vert_prog = 0.6 if delta_h > 0.001 else 0.0
+        self.prev_waist_z[i] = waist_z
+
+        # 3. Foot support and torso verticality
+        r_support = 1.2 * max(0.0, torso_up_z) if (feet_contact and min_foot_z < 0.20) else 0.0
+
+        # 4. Torso verticality
+        r_upright = 1.5 * max(0.0, torso_up_z)
+
+        # 5. Upward velocity bonus when on floor
+        r_upward_vel = 0.8 * float(np.clip(vz, 0.0, 1.5)) if waist_z < 0.80 else 0.0
+
+        # 6. Soft bilateral symmetry penalty (neck, spine, f_sh, f_el, b_sh, b_el, f_hip, f_knee, b_hip, b_knee)
+        diff_sym = ((a_smoothed[2] - a_smoothed[4]) ** 2 +
+                    (a_smoothed[3] - a_smoothed[5]) ** 2 +
+                    (a_smoothed[6] - a_smoothed[8]) ** 2 +
+                    (a_smoothed[7] - a_smoothed[9]) ** 2 +
+                    0.5 * (a_smoothed[1] ** 2))
+        r_soft_sym = -0.05 * float(diff_sym)
+
+        # 7. Transition to Standing Guard & Balance
+        if waist_z >= 0.70 and torso_up_z > 0.5:
+            q_joints = d.qpos[self.joint_qpos_adrs]
+            err_sq = float(np.mean((q_joints - self.joint_defs) ** 2))
+            r_pose = 3.0 * math.exp(-4.0 * err_sq)
+            # Horizontal COM velocity penalty to eliminate hopping/shuffling
+            r_com_vel = -0.6 * (vx ** 2)
+            # Deadzone stillness stability bonus
+            r_stability = 1.0 * math.exp(-4.0 * (vx ** 2 + vz ** 2))
+        else:
+            r_pose = 0.0
+            r_com_vel = 0.0
+            r_stability = 0.0
+
+        # 8. Alive bonus
+        r_alive = 2.0 * float(np.clip((waist_z - 0.20) / (target_waist - 0.20), 0.0, 1.0))
+
+        # 9. Curriculum Stage Regularization (Stage 1: Discovery vs Stage 2: Regularization)
+        if self.stage == 1:
+            r_rate = 0.0
+            r_action = 0.0
+            r_joint_vel = 0.0
+            r_joint_lim = 0.0
+        else:
+            r_rate = -0.05 * float(np.sum(act_diff ** 2))
+            r_action = -0.01 * float(np.sum(a_smoothed ** 2))
+            r_joint_vel = -0.005 * float(np.mean(d.qvel[6:] ** 2))
+            q_joints = d.qpos[self.joint_qpos_adrs]
+            lower_viol = np.maximum(0.0, (self.joint_mins + self.joint_limit_buffers) - q_joints) / self.joint_limit_buffers
+            upper_viol = np.maximum(0.0, q_joints - (self.joint_maxs - self.joint_limit_buffers)) / self.joint_limit_buffers
+            r_joint_lim = -0.05 * float(np.sum(lower_viol ** 2 + upper_viol ** 2))
+
+        step_reward = (
+            r_alive + r_height + r_vert_prog + r_support + r_roll +
+            r_upright + r_upward_vel + r_pose + r_com_vel + r_stability +
+            r_soft_sym + r_rate + r_action + r_joint_vel + r_joint_lim
+        )
+        return step_reward

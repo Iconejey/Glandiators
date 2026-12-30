@@ -20,7 +20,8 @@
 		"start": "node server.js",
 		"prod": "pm2 start server.js --name glanduators",
 		"logs": "pm2 logs glanduators --raw",
-		"train:movement:lvl1": "PYTHONUNBUFFERED=1 PYTHONPATH=. ./ai_training/venv/bin/python ai_training/train.py --movement 1"
+		"train:movement:lvl1:stage1": "PYTHONUNBUFFERED=1 PYTHONPATH=. ./ai_training/venv/bin/python ai_training/train.py --movement 1 --stage 1",
+		"train:movement:lvl1:stage2": "PYTHONUNBUFFERED=1 PYTHONPATH=. ./ai_training/venv/bin/python ai_training/train.py --movement 1 --stage 2"
 	},
 	"repository": {
 		"type": "git",
