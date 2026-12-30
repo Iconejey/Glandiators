@@ -138,7 +138,16 @@ class RagdollFighter extends CustomComponent {
 		window.addEventListener('pointercancel', e => this.onPointerUp(e));
 
 		window.addEventListener('contextmenu', e => {
-			if (!this.is_paused) return;
+			if (!this.is_paused) {
+				e.preventDefault();
+				const $svg = e.target.closest('svg.body-part') || e.target.closest('.hitbox')?.closest('svg.body-part');
+				const part_name = $svg?.dataset?.part || 'torso';
+				const coords = this.getStageCoords(e);
+				const forceX = coords.x < 600 ? 90 : -90;
+				const forceZ = 50;
+				this.emit('apply_impact', { part: part_name, forceX, forceZ });
+				return;
+			}
 			const $part = e.target.closest('svg.body-part') || e.target.closest('.hitbox')?.closest('svg.body-part');
 			if ($part) {
 				e.preventDefault();
@@ -159,6 +168,13 @@ class RagdollFighter extends CustomComponent {
 				this.emit('toggle_pause');
 			} else if (e.key?.toLowerCase() === 'm') {
 				this.emit('toggle_model');
+			} else if (e.key?.toLowerCase() === 'f') {
+				const dir = Math.random() > 0.5 ? 1 : -1;
+				this.emit('apply_impact', {
+					part: 'torso',
+					forceX: dir * (80 + 30 * Math.random()),
+					forceZ: 45 + 25 * Math.random()
+				});
 			} else if (this.is_paused && this.selected_part === 'waist' && this.target_pose) {
 				let moved = false;
 				if (e.key === 'ArrowUp') {
@@ -187,6 +203,23 @@ class RagdollFighter extends CustomComponent {
 					this.updateToolbar();
 				}
 			}
+		});
+
+		document.getElementById('hud-pause')?.addEventListener('click', () => this.emit('toggle_pause'));
+		document.getElementById('hud-model')?.addEventListener('click', () => this.emit('toggle_model'));
+		document.getElementById('hud-reset')?.addEventListener('click', () => {
+			this.snapshots = [];
+			this.render_time = null;
+			this.time_offset = null;
+			this.emit('reset');
+		});
+		document.getElementById('hud-impact')?.addEventListener('click', () => {
+			const dir = Math.random() > 0.5 ? 1 : -1;
+			this.emit('apply_impact', {
+				part: 'torso',
+				forceX: dir * (80 + 30 * Math.random()),
+				forceZ: 45 + 25 * Math.random()
+			});
 		});
 	}
 
@@ -477,19 +510,35 @@ class RagdollFighter extends CustomComponent {
 		const coords = this.getStageCoords(e);
 
 		this.dragging_part = part_name;
+		this.last_drag_x = coords.x;
+		this.last_drag_y = coords.y;
+		this.last_drag_t = performance.now();
+		this.drag_vx = 0;
+		this.drag_vy = 0;
 		this.emit('grab', { part: part_name, x: coords.x, y: coords.y });
 	}
 
 	onPointerMove(e) {
 		if (!this.dragging_part) return;
 		const coords = this.getStageCoords(e);
+		const now = performance.now();
+		const dt = (now - (this.last_drag_t || now)) / 1000;
+		if (dt > 0.005) {
+			this.drag_vx = (coords.x - this.last_drag_x) / dt;
+			this.drag_vy = (coords.y - this.last_drag_y) / dt;
+			this.last_drag_x = coords.x;
+			this.last_drag_y = coords.y;
+			this.last_drag_t = now;
+		}
 		this.emit('drag', { x: coords.x, y: coords.y });
 	}
 
 	onPointerUp() {
 		if (!this.dragging_part) return;
-		this.emit('release');
+		this.emit('release', { vx: this.drag_vx || 0, vy: this.drag_vy || 0 });
 		this.dragging_part = null;
+		this.drag_vx = 0;
+		this.drag_vy = 0;
 	}
 
 	computeBounds() {

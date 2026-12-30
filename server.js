@@ -195,12 +195,24 @@ const server = new Server(PORT, __dirname, srv => {
 			if (data) sim.drag(data.x, data.y);
 		});
 
-		const releaseMouse = () => {
-			sim.release();
+		const releaseMouse = data => {
+			sim.release(data?.vx || 0, data?.vy || 0);
 		};
 
 		socket.on('release', releaseMouse);
 		socket.on('disconnect', releaseMouse);
+
+		socket.on('apply_impact', data => {
+			if (data) {
+				sim.applyImpact(data.part || 'torso', data.forceX || 0, data.forceZ || 0);
+			}
+		});
+
+		socket.on('set_ragdoll_blend', data => {
+			if (data && data.blend !== undefined) {
+				sim.setRagdollBlend(Number(data.blend));
+			}
+		});
 
 		socket.on('reset', () => {
 			sim.release();

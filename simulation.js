@@ -7,6 +7,49 @@ import { generateMJCF } from './generate_mjcf.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// NASA Neutral Body Posture (NBP) equilibrium angles loosely modeled after microgravity relaxed posture
+export const NASA_NEUTRAL_POSTURE = {
+	neck: 0.0,
+	spine: 0.08,
+	front_shoulder: -0.85,
+	front_elbow: -1.15,
+	back_shoulder: -0.85,
+	back_elbow: -1.15,
+	front_hip: -0.45,
+	front_knee: 0.5,
+	back_hip: -0.45,
+	back_knee: 0.5
+};
+
+// Biomechanical passive tension (viscoelastic restoring stiffness Nm/rad)
+// Arms are tuned light (0.6 and 0.25 Nm/rad) so gravity hangs them relaxed naturally
+export const PASSIVE_STIFFNESS = {
+	spine: 4.0,
+	neck: 1.5,
+	front_shoulder: 0.6,
+	back_shoulder: 0.6,
+	front_elbow: 0.25,
+	back_elbow: 0.25,
+	front_hip: 3.5,
+	back_hip: 3.5,
+	front_knee: 2.0,
+	back_knee: 2.0
+};
+
+// Soft joint stop buffer angles (rad) over which progressive counter-force and braking apply
+export const SOFT_LIMIT_MARGINS = {
+	neck: 0.18,
+	spine: 0.22,
+	front_shoulder: 0.35,
+	back_shoulder: 0.35,
+	front_elbow: 0.35,
+	back_elbow: 0.35,
+	front_hip: 0.35,
+	back_hip: 0.35,
+	front_knee: 0.35,
+	back_knee: 0.35
+};
+
 export class MujocoSimulation {
 	constructor() {
 		this.mujoco = null;
@@ -25,6 +68,10 @@ export class MujocoSimulation {
 
 		this.isModelEnabled = false;
 		this.orderedJoints = ['neck', 'spine', 'front_shoulder', 'front_elbow', 'back_shoulder', 'back_elbow', 'front_hip', 'front_knee', 'back_hip', 'back_knee'];
+
+		// Active Ragdoll Blending: 0.0 = animated control, 1.0 = full ragdoll
+		this.ragdollBlend = 0.0;
+		this.ragdollRecoveryRate = 0.6; // Blends back to control over ~1.6s
 	}
 
 	async init() {
@@ -181,7 +228,16 @@ export class MujocoSimulation {
 		}
 	}
 
-	release() {
+	release(releaseVx = 0, releaseVy = 0) {
+		const speed = Math.hypot(releaseVx, releaseVy);
+		// If released with significant velocity, convert to dynamic impact fling
+		if (speed > 100 && this.grabbedBodyId !== null) {
+			const fx = releaseVx * 0.04;
+			const fz = -releaseVy * 0.04;
+			const bodyName = Object.keys(this.bodyIds).find(k => this.bodyIds[k] === this.grabbedBodyId) || 'torso';
+			this.applyImpact(bodyName, fx, fz);
+		}
+
 		if (this.pert) {
 			this.pert.active = 0;
 		}
@@ -190,6 +246,107 @@ export class MujocoSimulation {
 		}
 		this.grabbedBodyId = null;
 		this.grabOffset = null;
+	}
+
+	addJointVelocity(jointName, deltaV) {
+		const jid = this.jointIds[jointName];
+		if (jid === undefined) return;
+		const dofAdr = this.model.jnt_dofadr[jid];
+		if (dofAdr !== undefined && this.data && this.data.qvel) {
+			this.data.qvel[dofAdr] += deltaV;
+		}
+	}
+
+	applyImpact(bodyName, forceX, forceZ, options = {}) {
+		if (!this.model || !this.data) return;
+		const bid = this.bodyIds[bodyName] !== undefined ? this.bodyIds[bodyName] : this.bodyIds['torso'];
+		if (bid === undefined) return;
+
+		// 1. Linear impulse applied to body/root
+		const mass = (this.model.body_mass && this.model.body_mass[bid]) || 5.0;
+		const dvx = forceX / mass;
+		const dvz = forceZ / mass;
+
+		this.data.qvel[0] += dvx;
+		this.data.qvel[1] += dvz;
+
+		// 2. Rotational Impact Impulses
+		// Coupled linear body impacts with randomized rotational impulses on shoulders and legs
+		// (e.g. throwing arms back while feet resist on ground so legs swing forward)
+		const dir = Math.sign(forceX) || 1;
+		const intensity = Math.min(3.0, Math.hypot(forceX, forceZ) / 25.0);
+
+		// Throw arms back
+		const shoulderDir = -dir;
+		this.addJointVelocity('front_shoulder', shoulderDir * (4.0 + 3.0 * Math.random()) * intensity);
+		this.addJointVelocity('back_shoulder', shoulderDir * (3.5 + 3.0 * Math.random()) * intensity);
+		this.addJointVelocity('front_elbow', -dir * (2.0 + 2.0 * Math.random()) * intensity);
+		this.addJointVelocity('back_elbow', -dir * (2.0 + 2.0 * Math.random()) * intensity);
+
+		// Spine and neck reaction
+		this.addJointVelocity('spine', -dir * (2.5 + 2.0 * Math.random()) * intensity);
+		this.addJointVelocity('neck', -dir * (3.0 + 2.5 * Math.random()) * intensity);
+
+		// Legs swing forward / kick dynamically
+		const legDir = dir;
+		this.addJointVelocity('front_hip', legDir * (3.0 + 2.0 * Math.random()) * intensity);
+		this.addJointVelocity('back_hip', legDir * (2.5 + 2.0 * Math.random()) * intensity);
+		this.addJointVelocity('front_knee', -legDir * (2.0 + 2.0 * Math.random()) * intensity);
+		this.addJointVelocity('back_knee', -legDir * (2.0 + 2.0 * Math.random()) * intensity);
+
+		// Trigger active ragdoll blend on heavy hits
+		if (this.isModelEnabled) {
+			this.ragdollBlend = Math.min(1.0, this.ragdollBlend + 0.35 * intensity);
+		}
+	}
+
+	setRagdollBlend(blend) {
+		this.ragdollBlend = Math.max(0.0, Math.min(1.0, blend));
+	}
+
+	applySoftJointLimitsAndPassiveTension() {
+		if (!this.model || !this.data || !this.data.qfrc_applied) return;
+
+		for (const [name, jid] of Object.entries(this.jointIds)) {
+			const qposAdr = this.model.jnt_qposadr[jid];
+			const dofAdr = this.model.jnt_dofadr[jid];
+			if (qposAdr === undefined || dofAdr === undefined) continue;
+
+			const q = this.data.qpos[qposAdr];
+			const v = this.data.qvel[dofAdr];
+
+			// SOFT JOINT STOP ANGLES (Progressive Deceleration & Cushioning near limits)
+			// Passive tension toward NASA neutral body posture is computed natively in MuJoCo
+			// via jnt_stiffness, jnt_damping, and jnt_springref in fighter.xml.
+			const qMin = this.model.jnt_range[jid * 2 + 0];
+			const qMax = this.model.jnt_range[jid * 2 + 1];
+			const margin = SOFT_LIMIT_MARGINS[name] || 0.3;
+
+			let tauLimit = 0.0;
+			const kStop = 35.0; // Progressive counter-torque scale (Nm)
+			const cStart = 8.0; // Active deceleration damping scale (Nms/rad)
+
+			// Near Upper Stop Angle (approaching qMax)
+			if (q > qMax - margin) {
+				const penetration = q - (qMax - margin);
+				const alpha = Math.min(2.0, penetration / margin);
+				tauLimit -= kStop * (alpha * alpha);
+				if (v > 0) {
+					tauLimit -= cStart * alpha * v;
+				}
+			}
+			// Near Lower Stop Angle (approaching qMin)
+			else if (q < qMin + margin) {
+				const penetration = qMin + margin - q;
+				const alpha = Math.min(2.0, penetration / margin);
+				tauLimit += kStop * (alpha * alpha);
+				if (v < 0) {
+					tauLimit -= cStart * alpha * v;
+				}
+			}
+
+			this.data.qfrc_applied[dofAdr] = tauLimit;
+		}
 	}
 
 	updatePoseJoint(jointName, angle) {
@@ -217,6 +374,9 @@ export class MujocoSimulation {
 
 		// 4 substeps of 0.004s = 0.016s per frame (~60 FPS)
 		for (let s = 0; s < 4; s++) {
+			// Apply soft joint limits & passive tension to generalized forces
+			this.applySoftJointLimitsAndPassiveTension();
+
 			if (this.grabbedBodyId !== null && this.pert && this.pert.active) {
 				this.mujoco.mjv_applyPerturbForce(this.model, this.data, this.pert);
 
@@ -235,6 +395,11 @@ export class MujocoSimulation {
 			}
 
 			this.mujoco.mj_step(this.model, this.data);
+		}
+
+		// Active ragdoll recovery
+		if (this.isModelEnabled && this.ragdollBlend > 0) {
+			this.ragdollBlend = Math.max(0.0, this.ragdollBlend - this.ragdollRecoveryRate * 0.016);
 		}
 
 		// Safeguard: sanitize velocities to prevent runaway feedback (allows fast mouse flicks up to 100 rad/s)
@@ -396,7 +561,15 @@ export class MujocoSimulation {
 				target = defVal + a * (defVal - safeMin);
 			}
 			target = Math.max(safeMin, Math.min(safeMax, target));
-			this.data.ctrl[actId] = target;
+
+			// Active Ragdoll Blending:
+			// Upper body blends to ragdoll first, legs maintain footing longer
+			const isUpper = jname === 'neck' || jname === 'spine' || jname.includes('shoulder') || jname.includes('elbow');
+			const blendWeight = isUpper ? Math.min(1.0, this.ragdollBlend * 1.4) : Math.max(0.0, (this.ragdollBlend - 0.25) / 0.75);
+
+			const neutralAngle = NASA_NEUTRAL_POSTURE[jname] ?? defVal;
+			const blendedTarget = (1.0 - blendWeight) * target + blendWeight * neutralAngle;
+			this.data.ctrl[actId] = blendedTarget;
 		}
 	}
 }

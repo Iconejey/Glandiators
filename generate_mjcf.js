@@ -71,9 +71,55 @@ export function generateMJCF() {
 			const dx = (lp.x - lc.x) * 0.01;
 			const dz = -(lp.y - lc.y) * 0.01;
 
+			// Biomechanical passive tension (NASA Neutral Body Posture) and soft limit parameters
+			const NASA_NEUTRAL_POSTURE = {
+				neck: 0.0,
+				spine: 0.08,
+				front_shoulder: -0.85,
+				front_elbow: -1.15,
+				back_shoulder: -0.85,
+				back_elbow: -1.15,
+				front_hip: -0.45,
+				front_knee: 0.5,
+				back_hip: -0.45,
+				back_knee: 0.5
+			};
+			const neutralAngle = NASA_NEUTRAL_POSTURE[jointName] !== undefined ? NASA_NEUTRAL_POSTURE[jointName] : 0.0;
+
+			// Per-joint stiffness (Nm/rad), damping (Nms/rad), and soft limit deceleration margin (rad)
+			// Arm stiffness is calibrated light (0.6 and 0.25 Nm/rad) so gravity naturally hangs the arms relaxed
+			const jointStiffness =
+				{
+					spine: 4.0,
+					neck: 1.5,
+					front_shoulder: 0.6,
+					back_shoulder: 0.6,
+					front_elbow: 0.25,
+					back_elbow: 0.25,
+					front_hip: 3.5,
+					back_hip: 3.5,
+					front_knee: 2.0,
+					back_knee: 2.0
+				}[jointName] || 2.0;
+
+			const jointDamping =
+				{
+					front_shoulder: 0.08,
+					back_shoulder: 0.08,
+					front_elbow: 0.05,
+					back_elbow: 0.05,
+					neck: 0.15
+				}[jointName] || 0.25;
+
+			const jointMargin =
+				{
+					neck: 0.15,
+					spine: 0.2
+				}[jointName] || 0.3;
+
 			xml += `
     <body name="${childName}" pos="${dx.toFixed(6)} 0 ${dz.toFixed(6)}">
-      <joint name="${jointName}" type="hinge" pos="${(lc.x * 0.01).toFixed(6)} 0 ${(-lc.y * 0.01).toFixed(6)}" axis="0 1 0" range="${child.min} ${child.max}"/>
+      <joint name="${jointName}" type="hinge" pos="${(lc.x * 0.01).toFixed(6)} 0 ${(-lc.y * 0.01).toFixed(6)}" axis="0 1 0" range="${child.min} ${child.max}" springref="${neutralAngle}" stiffness="${jointStiffness}" damping="${jointDamping}" margin="${jointMargin}" solreflimit="0.04 1" solimplimit="0.02 0.98 ${jointMargin} 0.5 2"/>
 ${generateGeoms(childName, childPart)}${generateBodyXml(childName)}
     </body>`;
 		}
@@ -118,7 +164,7 @@ ${generateGeoms(childName, childPart)}${generateBodyXml(childName)}
   </visual>
   <default>
     <geom contype="0" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.015 1" solimp="0.9 0.95 0.005 0.5 2"/>
-    <joint limited="true" damping="0.08" armature="0.01" stiffness="0" solreflimit="0.02 1" solimplimit="0.9 0.95 0.01"/>
+    <joint limited="true" damping="0.08" armature="0.01" stiffness="0" margin="0.08" solreflimit="0.02 1" solimplimit="0.02 0.95 0.08 0.5 2"/>
     <position kp="150" kv="15"/>
   </default>
   <worldbody>

@@ -6,7 +6,7 @@
   </visual>
   <default>
     <geom contype="0" conaffinity="1" friction="1.5 0.01 0.0002" solref="0.015 1" solimp="0.9 0.95 0.005 0.5 2"/>
-    <joint limited="true" damping="0.08" armature="0.01" stiffness="0" solreflimit="0.02 1" solimplimit="0.9 0.95 0.01"/>
+    <joint limited="true" damping="0.08" armature="0.01" stiffness="0" margin="0.08" solreflimit="0.02 1" solimplimit="0.02 0.95 0.08 0.5 2"/>
     <position kp="150" kv="15"/>
   </default>
   <worldbody>
@@ -18,52 +18,52 @@
       <geom name="waist_geom_0" type="capsule" fromto="0.00174 0 -0.03852 0.00174 0 0.03254" size="0.14652" density="1000"/>
 
     <body name="torso" pos="-0.003530 0 0.326150">
-      <joint name="spine" type="hinge" pos="0.000510 0 -0.220890" axis="0 1 0" range="-0.8 0.8"/>
+      <joint name="spine" type="hinge" pos="0.000510 0 -0.220890" axis="0 1 0" range="-0.8 0.8" springref="0.08" stiffness="4" damping="0.25" margin="0.2" solreflimit="0.04 1" solimplimit="0.02 0.98 0.2 0.5 2"/>
       <geom name="torso_geom_0" type="capsule" fromto="-0.00442 0 -0.06368 -0.00442 0 0.03043" size="0.19657" density="1000"/>
 
     <body name="head" pos="0.000510 0 0.378760">
-      <joint name="neck" type="hinge" pos="0.000000 0 -0.058090" axis="0 1 0" range="-0.6 0.6"/>
+      <joint name="neck" type="hinge" pos="0.000000 0 -0.058090" axis="0 1 0" range="-0.6 0.6" springref="0" stiffness="1.5" damping="0.15" margin="0.15" solreflimit="0.04 1" solimplimit="0.02 0.98 0.15 0.5 2"/>
       <geom name="head_geom_0" type="capsule" fromto="0.00000 0 -0.04723 0.00000 0 0.04723" size="0.10038" density="1000"/>
 
     </body>
     <body name="front_upperarm" pos="0.195420 0 -0.016370">
-      <joint name="front_shoulder" type="hinge" pos="0.002300 0 0.148950" axis="0 1 0" range="-3 0"/>
+      <joint name="front_shoulder" type="hinge" pos="0.002300 0 0.148950" axis="0 1 0" range="-3 0" springref="-0.85" stiffness="0.6" damping="0.08" margin="0.3" solreflimit="0.04 1" solimplimit="0.02 0.98 0.3 0.5 2"/>
       <geom name="front_upperarm_geom_0" type="capsule" fromto="0.00433 0 -0.18096 0.00433 0 0.16195" size="0.05716" density="1000"/>
 
     <body name="front_forearm" pos="-0.005410 0 -0.302270">
-      <joint name="front_elbow" type="hinge" pos="0.003440 0 0.118080" axis="0 1 0" range="-2.5 0"/>
+      <joint name="front_elbow" type="hinge" pos="0.003440 0 0.118080" axis="0 1 0" range="-2.5 0" springref="-1.15" stiffness="0.25" damping="0.05" margin="0.3" solreflimit="0.04 1" solimplimit="0.02 0.98 0.3 0.5 2"/>
       <geom name="front_forearm_geom_0" type="capsule" fromto="0.00412 0 -0.15570 0.00412 0 0.13663" size="0.04025" density="1000"/>
 
     </body>
     </body>
     <body name="back_upperarm" pos="-0.197670 0 -0.011800">
-      <joint name="back_shoulder" type="hinge" pos="0.002000 0 0.148960" axis="0 1 0" range="-3 1.4"/>
+      <joint name="back_shoulder" type="hinge" pos="0.002000 0 0.148960" axis="0 1 0" range="-3 1.4" springref="-0.85" stiffness="0.6" damping="0.08" margin="0.3" solreflimit="0.04 1" solimplimit="0.02 0.98 0.3 0.5 2"/>
       <geom name="back_upperarm_geom_0" type="capsule" fromto="0.00401 0 -0.18096 0.00401 0 0.16196" size="0.05716" density="1000"/>
 
     <body name="back_forearm" pos="-0.003590 0 -0.302290">
-      <joint name="back_elbow" type="hinge" pos="0.002000 0 0.118100" axis="0 1 0" range="-2.5 0"/>
+      <joint name="back_elbow" type="hinge" pos="0.002000 0 0.118100" axis="0 1 0" range="-2.5 0" springref="-1.15" stiffness="0.25" damping="0.05" margin="0.3" solreflimit="0.04 1" solimplimit="0.02 0.98 0.3 0.5 2"/>
       <geom name="back_forearm_geom_0" type="capsule" fromto="0.00258 0 -0.15566 0.00258 0 0.13669" size="0.04033" density="1000"/>
 
     </body>
     </body>
     </body>
     <body name="front_upperleg" pos="0.102870 0 -0.271810">
-      <joint name="front_hip" type="hinge" pos="0.011330 0 0.165110" axis="0 1 0" range="-2.2 0.6"/>
+      <joint name="front_hip" type="hinge" pos="0.011330 0 0.165110" axis="0 1 0" range="-2.2 0.6" springref="-0.45" stiffness="3.5" damping="0.25" margin="0.3" solreflimit="0.04 1" solimplimit="0.02 0.98 0.3 0.5 2"/>
       <geom name="front_upperleg_geom_0" type="capsule" fromto="0.00456 0 -0.19296 0.00456 0 0.17551" size="0.07476" density="1000"/>
 
     <body name="front_lowerleg" pos="-0.006240 0 -0.412840">
-      <joint name="front_knee" type="hinge" pos="0.001420 0 0.200700" axis="0 1 0" range="0 2.5"/>
+      <joint name="front_knee" type="hinge" pos="0.001420 0 0.200700" axis="0 1 0" range="0 2.5" springref="0.5" stiffness="2" damping="0.25" margin="0.3" solreflimit="0.04 1" solimplimit="0.02 0.98 0.3 0.5 2"/>
       <geom name="front_lowerleg_geom_0" type="capsule" fromto="-0.00022 0 -0.10292 -0.00022 0 0.20167" size="0.05137" density="1000"/>
       <geom name="front_lowerleg_geom_1" type="capsule" fromto="-0.01922 0 -0.18811 0.06074 0 -0.18811" size="0.03561" density="1000"/>
 
     </body>
     </body>
     <body name="back_upperleg" pos="-0.119210 0 -0.271660">
-      <joint name="back_hip" type="hinge" pos="0.013410 0 0.164960" axis="0 1 0" range="-2.2 1.2"/>
+      <joint name="back_hip" type="hinge" pos="0.013410 0 0.164960" axis="0 1 0" range="-2.2 1.2" springref="-0.45" stiffness="3.5" damping="0.25" margin="0.3" solreflimit="0.04 1" solimplimit="0.02 0.98 0.3 0.5 2"/>
       <geom name="back_upperleg_geom_0" type="capsule" fromto="0.00673 0 -0.19312 0.00673 0 0.17547" size="0.07460" density="1000"/>
 
     <body name="back_lowerleg" pos="-0.012280 0 -0.412690">
-      <joint name="back_knee" type="hinge" pos="0.004790 0 0.200630" axis="0 1 0" range="0 2.5"/>
+      <joint name="back_knee" type="hinge" pos="0.004790 0 0.200630" axis="0 1 0" range="0 2.5" springref="0.5" stiffness="2" damping="0.25" margin="0.3" solreflimit="0.04 1" solimplimit="0.02 0.98 0.3 0.5 2"/>
       <geom name="back_lowerleg_geom_0" type="capsule" fromto="0.00317 0 -0.10360 0.00317 0 0.20157" size="0.05126" density="1000"/>
       <geom name="back_lowerleg_geom_1" type="capsule" fromto="-0.02185 0 -0.18718 0.05754 0 -0.18718" size="0.03561" density="1000"/>
 
