@@ -8,6 +8,7 @@ import re
 import math
 import copy
 import socket
+import shutil
 from datetime import datetime
 from collections import deque
 import numpy as np
@@ -461,6 +462,21 @@ def main():
     chunk_size = args.chunk
     gpu_count = torch.cuda.device_count()
     world_size = 2 if (gpu_count >= 2 and not args.single_gpu) else 1
+
+    # Stage 1 fresh start: delete existing models before re-running Stage 1 so it starts fresh without hacked baseline
+    if args.stage == 1:
+        models_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+        if os.path.exists(models_dir):
+            for entry in os.scandir(models_dir):
+                if entry.name.startswith(f"movement_lvl{args.movement}_") or entry.name.startswith("movement_lvl1_"):
+                    print(f"[Stage 1 Fresh Start] Deleting existing model: {entry.path}")
+                    if entry.is_dir():
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                    else:
+                        try:
+                            os.remove(entry.path)
+                        except OSError:
+                            pass
 
     # Chunked training mode: split total duration into chunks
     if chunk_size is not None and chunk_size > 0 and chunk_size < total_duration:

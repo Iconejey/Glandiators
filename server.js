@@ -166,6 +166,7 @@ const server = new Server(PORT, __dirname, srv => {
 			skeleton: sim.skeleton,
 			is_paused,
 			is_model_enabled,
+			raw_stage1_mode: sim.rawStage1Mode,
 			model_name: current_model_meta?.name || null,
 			model_reward: current_model_meta?.reward ?? null,
 			model_duration: current_model_meta?.duration ?? null,
@@ -242,6 +243,18 @@ const server = new Server(PORT, __dirname, srv => {
 			}
 			sim.setModelEnabled(is_model_enabled);
 			srv.io.emit('model_state', { is_model_enabled });
+		});
+
+		socket.on('toggle_raw_stage1_mode', () => {
+			sim.setRawStage1Mode(!sim.rawStage1Mode);
+			srv.io.emit('raw_stage1_state', { raw_stage1_mode: sim.rawStage1Mode });
+		});
+
+		socket.on('set_raw_stage1_mode', data => {
+			if (data && data.enabled !== undefined) {
+				sim.setRawStage1Mode(Boolean(data.enabled));
+				srv.io.emit('raw_stage1_state', { raw_stage1_mode: sim.rawStage1Mode });
+			}
 		});
 
 		socket.on('command', cmd => {

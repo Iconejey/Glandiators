@@ -340,8 +340,10 @@ class VectorFighterEnv:
             # Physics substeps (4 * 0.004s = 0.016s)
             d.xfrc_applied.fill(0)
 
-            # For Level 1: no artificial lift forces and no push perturbations (Strong-to-Weak torque curriculum handles exploration)
-            if self.movement_level > 1:
+            # Push perturbations when standing upright (waist_z >= 0.70)
+            # Level 1: moderate perturbations for dynamic balance recovery & stepping reflexes
+            # Level > 1: stronger perturbations
+            if self.movement_level >= 1:
                 waist_z_curr = d.xpos[self.waist_id, 2]
                 if waist_z_curr >= 0.70:
                     if self.perturb_steps[i] > 0:
@@ -352,8 +354,12 @@ class VectorFighterEnv:
                         if self.perturb_timer[i] <= 0:
                             if np.random.rand() < 0.5:
                                 direction = np.random.choice([-1.0, 1.0])
-                                self.perturb_force[i] = direction * np.random.uniform(350.0, 650.0)
-                                self.perturb_steps[i] = np.random.randint(2, 6)
+                                if self.movement_level == 1:
+                                    self.perturb_force[i] = direction * np.random.uniform(120.0, 300.0)
+                                    self.perturb_steps[i] = np.random.randint(2, 5)
+                                else:
+                                    self.perturb_force[i] = direction * np.random.uniform(350.0, 650.0)
+                                    self.perturb_steps[i] = np.random.randint(2, 6)
                             self.perturb_timer[i] = np.random.randint(40, 90)
 
             for _ in range(4):
@@ -408,59 +414,26 @@ class VectorFighterEnv:
         torso_up_z = float(mat[2, 2])       # +1.0 = upright, 0.0 = horizontal, -1.0 = inverted
         torso_facing_z = float(mat[2, 0])   # +1.0 = chest facing up (supine), -1.0 = chest facing down (prone)
 
-        # Foot contacts with floor
-        front_foot_contact = False
-        back_foot_contact = False
-        for c_idx in range(d.ncon):
-            c = d.contact[c_idx]
-            if c.geom1 == self.floor_geom_id:
-                og = c.geom2
-            elif c.geom2 == self.floor_geom_id:
-                og = c.geom1
-            else:
-                continue
-            if og == self.front_foot_geom_id:
-                front_foot_contact = True
-            elif og == self.back_foot_geom_id:
-                back_foot_contact = True
+        # 1. Core get-up reward (multiplicative structure following Tao et al. / HUMANUP)
+        h_base = float(np.clip((waist_z - 0.25) / (0.8656 - 0.25), 0.0, 1.0))
+        h_head = float(np.clip((head_z - 0.35) / (1.45 - 0.35), 0.0, 1.0))
+        upright = float(np.clip((torso_up_z + 1.0) * 0.5, 0.0, 1.0))
+        r_main = (h_base ** 1.5) * (0.3 + 0.7 * upright) * 4.0
 
-        feet_contact = front_foot_contact or back_foot_contact
-        ff_z = float(d.geom_xpos[self.front_foot_geom_id, 2])
-        bf_z = float(d.geom_xpos[self.back_foot_geom_id, 2])
-        min_foot_z = min(ff_z, bf_z)
-
-        # Sub-task 1: Rolling Over (Prone -> Supine)
-        # When lying chest-down on the floor, reward rotating toward supine (facing +Z)
-        if torso_facing_z < 0.1 and waist_z < 0.65:
-            r_roll = 1.5 * max(0.0, (torso_facing_z + 1.0) * 0.5)
+        # 2. Rolling over tie-breaker (prone -> supine)
+        # Only give a tiny rolling-over tie-breaker while waist_z < 0.45, not 1.5
+        if waist_z < 0.45:
+            r_roll = 0.2 * max(0.0, (torso_facing_z + 1.0) * 0.5)
         else:
-            r_roll = 1.5
+            r_roll = 0.0
 
-        # Sub-task 2: Getting Up (Supine -> Standing Guard)
-        # 1. Exponential base and head height rewards
-        target_waist = 0.8656
-        target_head = 1.45
-        norm_waist = float(np.clip(waist_z / target_waist, 0.0, 1.0))
-        norm_head = float(np.clip(head_z / target_head, 0.0, 1.0))
-        r_h_base = 2.5 * (math.exp(norm_waist) - 1.0) / (math.e - 1.0)
-        r_h_head = 1.5 * (math.exp(norm_head) - 1.0) / (math.e - 1.0)
-        r_height = r_h_base + r_h_head
-
-        # 2. Binary vertical progress bonus (Delta h_base > 0)
+        # 3. Upward progress bonus (delta_h > 0) and upward velocity
         delta_h = waist_z - self.prev_waist_z[i]
-        r_vert_prog = 0.6 if delta_h > 0.001 else 0.0
+        r_vert_prog = 0.6 if delta_h > 0.0 else 0.0
         self.prev_waist_z[i] = waist_z
-
-        # 3. Foot support and torso verticality
-        r_support = 1.2 * max(0.0, torso_up_z) if (feet_contact and min_foot_z < 0.20) else 0.0
-
-        # 4. Torso verticality
-        r_upright = 1.5 * max(0.0, torso_up_z)
-
-        # 5. Upward velocity bonus when on floor
         r_upward_vel = 0.8 * float(np.clip(vz, 0.0, 1.5)) if waist_z < 0.80 else 0.0
 
-        # 6. Soft bilateral symmetry penalty (neck, spine, f_sh, f_el, b_sh, b_el, f_hip, f_knee, b_hip, b_knee)
+        # 4. Soft bilateral symmetry penalty (neck, spine, f_sh, f_el, b_sh, b_el, f_hip, f_knee, b_hip, b_knee)
         diff_sym = ((a_smoothed[2] - a_smoothed[4]) ** 2 +
                     (a_smoothed[3] - a_smoothed[5]) ** 2 +
                     (a_smoothed[6] - a_smoothed[8]) ** 2 +
@@ -468,7 +441,7 @@ class VectorFighterEnv:
                     0.5 * (a_smoothed[1] ** 2))
         r_soft_sym = -0.05 * float(diff_sym)
 
-        # 7. Transition to Standing Guard & Balance
+        # 5. Transition to Standing Guard & Balance (gated to waist_z >= 0.70 and torso_up_z > 0.5)
         if waist_z >= 0.70 and torso_up_z > 0.5:
             q_joints = d.qpos[self.joint_qpos_adrs]
             err_sq = float(np.mean((q_joints - self.joint_defs) ** 2))
@@ -482,10 +455,14 @@ class VectorFighterEnv:
             r_com_vel = 0.0
             r_stability = 0.0
 
-        # 8. Alive bonus
-        r_alive = 2.0 * float(np.clip((waist_z - 0.20) / (target_waist - 0.20), 0.0, 1.0))
+        # 6. Alive bonus (gated completely to 0.0 unless waist_z > 0.70)
+        target_waist = 0.8656
+        if waist_z > 0.70:
+            r_alive = 2.0 * float(np.clip((waist_z - 0.20) / (target_waist - 0.20), 0.0, 1.0))
+        else:
+            r_alive = 0.0
 
-        # 9. Curriculum Stage Regularization (Stage 1: Discovery vs Stage 2: Regularization)
+        # 7. Curriculum Stage Regularization (Stage 1: Discovery vs Stage 2: Regularization)
         if self.stage == 1:
             r_rate = 0.0
             r_action = 0.0
@@ -501,8 +478,8 @@ class VectorFighterEnv:
             r_joint_lim = -0.05 * float(np.sum(lower_viol ** 2 + upper_viol ** 2))
 
         step_reward = (
-            r_alive + r_height + r_vert_prog + r_support + r_roll +
-            r_upright + r_upward_vel + r_pose + r_com_vel + r_stability +
+            r_main + r_roll + r_vert_prog + r_upward_vel +
+            r_pose + r_com_vel + r_stability + r_alive +
             r_soft_sym + r_rate + r_action + r_joint_vel + r_joint_lim
         )
         return step_reward

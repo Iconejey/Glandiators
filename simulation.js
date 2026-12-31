@@ -67,11 +67,19 @@ export class MujocoSimulation {
 		this.prevGrabPos = null;
 
 		this.isModelEnabled = false;
+		this.rawStage1Mode = false;
 		this.orderedJoints = ['neck', 'spine', 'front_shoulder', 'front_elbow', 'back_shoulder', 'back_elbow', 'front_hip', 'front_knee', 'back_hip', 'back_knee'];
 
 		// Active Ragdoll Blending: 0.0 = animated control, 1.0 = full ragdoll
 		this.ragdollBlend = 0.0;
 		this.ragdollRecoveryRate = 0.6; // Blends back to control over ~1.6s
+	}
+
+	setRawStage1Mode(enabled) {
+		this.rawStage1Mode = Boolean(enabled);
+		if (this.rawStage1Mode) {
+			this.ragdollBlend = 0.0;
+		}
 	}
 
 	async init() {
@@ -294,13 +302,19 @@ export class MujocoSimulation {
 		this.addJointVelocity('front_knee', -legDir * (2.0 + 2.0 * Math.random()) * intensity);
 		this.addJointVelocity('back_knee', -legDir * (2.0 + 2.0 * Math.random()) * intensity);
 
-		// Trigger active ragdoll blend on heavy hits
-		if (this.isModelEnabled) {
+		// Trigger active ragdoll blend on heavy hits (bypassed in raw Stage 1 mode)
+		if (this.rawStage1Mode) {
+			this.ragdollBlend = 0.0;
+		} else if (this.isModelEnabled) {
 			this.ragdollBlend = Math.min(1.0, this.ragdollBlend + 0.35 * intensity);
 		}
 	}
 
 	setRagdollBlend(blend) {
+		if (this.rawStage1Mode) {
+			this.ragdollBlend = 0.0;
+			return;
+		}
 		this.ragdollBlend = Math.max(0.0, Math.min(1.0, blend));
 	}
 
@@ -401,7 +415,9 @@ export class MujocoSimulation {
 		}
 
 		// Active ragdoll recovery
-		if (this.isModelEnabled && this.ragdollBlend > 0) {
+		if (this.rawStage1Mode) {
+			this.ragdollBlend = 0.0;
+		} else if (this.isModelEnabled && this.ragdollBlend > 0) {
 			this.ragdollBlend = Math.max(0.0, this.ragdollBlend - this.ragdollRecoveryRate * 0.016);
 		}
 
@@ -530,9 +546,11 @@ export class MujocoSimulation {
 		return obs;
 	}
 
-	applyActions(actions) {
+	applyActions(actions, bypassSmoothing = false) {
 		if (!this.model || !this.data || !actions || !this.isModelEnabled) return;
 		if (!this.prevActions) this.prevActions = new Float32Array(this.orderedJoints.length);
+
+		const isRaw = Boolean(bypassSmoothing || this.rawStage1Mode);
 
 		for (let i = 0; i < this.orderedJoints.length; i++) {
 			const jname = this.orderedJoints[i];
@@ -544,7 +562,8 @@ export class MujocoSimulation {
 			const raw = actions[i];
 			const aRaw = Number.isFinite(raw) ? Math.max(-1.0, Math.min(1.0, raw)) : 0.0;
 			// Exponential moving average filter: action = 0.7 * new + 0.3 * prev (Fighters, Physics & AI spec)
-			const a = 0.7 * aRaw + 0.3 * this.prevActions[i];
+			// Bypassed in raw Stage 1 evaluation mode to observe unsmoothed policy
+			const a = isRaw ? aRaw : 0.7 * aRaw + 0.3 * this.prevActions[i];
 			this.prevActions[i] = a;
 
 			// Safe margins from physical joint limits (0.10 to 0.15 rad / ~6 to 9 deg)
@@ -566,13 +585,18 @@ export class MujocoSimulation {
 			target = Math.max(safeMin, Math.min(safeMax, target));
 
 			// Active Ragdoll Blending:
-			// Upper body blends to ragdoll first, legs maintain footing longer
-			const isUpper = jname === 'neck' || jname === 'spine' || jname.includes('shoulder') || jname.includes('elbow');
-			const blendWeight = isUpper ? Math.min(1.0, this.ragdollBlend * 1.4) : Math.max(0.0, (this.ragdollBlend - 0.25) / 0.75);
+			// In raw Stage 1 mode, bypass ragdoll blending entirely so we observe the raw policy without blending back to NASA_NEUTRAL_POSTURE
+			if (isRaw || this.ragdollBlend <= 0.0) {
+				this.data.ctrl[actId] = target;
+			} else {
+				// Upper body blends to ragdoll first, legs maintain footing longer
+				const isUpper = jname === 'neck' || jname === 'spine' || jname.includes('shoulder') || jname.includes('elbow');
+				const blendWeight = isUpper ? Math.min(1.0, this.ragdollBlend * 1.4) : Math.max(0.0, (this.ragdollBlend - 0.25) / 0.75);
 
-			const neutralAngle = NASA_NEUTRAL_POSTURE[jname] ?? defVal;
-			const blendedTarget = (1.0 - blendWeight) * target + blendWeight * neutralAngle;
-			this.data.ctrl[actId] = blendedTarget;
+				const neutralAngle = NASA_NEUTRAL_POSTURE[jname] ?? defVal;
+				const blendedTarget = (1.0 - blendWeight) * target + blendWeight * neutralAngle;
+				this.data.ctrl[actId] = blendedTarget;
+			}
 		}
 	}
 }

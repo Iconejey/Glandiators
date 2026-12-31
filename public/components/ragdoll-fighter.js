@@ -31,6 +31,7 @@ class RagdollFighter extends CustomComponent {
 			this.skeleton = data.skeleton;
 			this.is_paused = data.is_paused ?? true;
 			this.is_model_enabled = data.is_model_enabled ?? true;
+			this.raw_stage1_mode = data.raw_stage1_mode ?? false;
 			this.target_pose = data.target_pose ?? null;
 			this.model_reward = data.model_reward ?? null;
 			this.model_name = data.model_name ?? null;
@@ -62,6 +63,11 @@ class RagdollFighter extends CustomComponent {
 
 		this.socketListener('model_state', data => {
 			this.is_model_enabled = data.is_model_enabled;
+			this.updateHud();
+		});
+
+		this.socketListener('raw_stage1_state', data => {
+			this.raw_stage1_mode = data.raw_stage1_mode;
 			this.updateHud();
 		});
 
@@ -168,6 +174,8 @@ class RagdollFighter extends CustomComponent {
 				this.emit('toggle_pause');
 			} else if (e.key?.toLowerCase() === 'm') {
 				this.emit('toggle_model');
+			} else if (e.key?.toLowerCase() === 'b') {
+				this.emit('toggle_raw_stage1_mode');
 			} else if (e.key?.toLowerCase() === 'f') {
 				const dir = Math.random() > 0.5 ? 1 : -1;
 				this.emit('apply_impact', {
@@ -207,6 +215,7 @@ class RagdollFighter extends CustomComponent {
 
 		document.getElementById('hud-pause')?.addEventListener('click', () => this.emit('toggle_pause'));
 		document.getElementById('hud-model')?.addEventListener('click', () => this.emit('toggle_model'));
+		document.getElementById('hud-raw')?.addEventListener('click', () => this.emit('toggle_raw_stage1_mode'));
 		document.getElementById('hud-reset')?.addEventListener('click', () => {
 			this.snapshots = [];
 			this.render_time = null;
@@ -613,6 +622,7 @@ class RagdollFighter extends CustomComponent {
 	updateHud() {
 		const $pause = document.getElementById('hud-pause');
 		const $model = document.getElementById('hud-model');
+		const $raw = document.getElementById('hud-raw');
 		const $reward = document.getElementById('hud-reward');
 		if ($pause) {
 			if (this.is_paused) {
@@ -630,6 +640,15 @@ class RagdollFighter extends CustomComponent {
 			} else {
 				$model.textContent = 'AI MODEL: OFF (Dumb Ragdoll) [M]';
 				$model.className = 'hud-item hud-model-off';
+			}
+		}
+		if ($raw) {
+			if (this.raw_stage1_mode) {
+				$raw.textContent = 'RAW EVAL: ON [B]';
+				$raw.className = 'hud-item hud-raw-on';
+			} else {
+				$raw.textContent = 'RAW EVAL: OFF [B]';
+				$raw.className = 'hud-item hud-hint';
 			}
 		}
 		if ($reward) {
