@@ -314,7 +314,8 @@ const server = new Server(PORT, __dirname, srv => {
 					const results = await onnx_session.run(feeds);
 					const outputTensor = results.action || results[Object.keys(results)[0]];
 					if (outputTensor && outputTensor.data) {
-						sim.applyActions(outputTensor.data);
+						const bypassSmoothing = Boolean(sim.rawStage1Mode);
+						sim.applyActions(outputTensor.data, bypassSmoothing);
 					}
 				} catch (err) {
 					console.error('Inference error:', err.message);

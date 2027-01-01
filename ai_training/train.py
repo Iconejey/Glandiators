@@ -95,9 +95,9 @@ def find_latest_checkpoint(models_dir=None, level=1):
                     pass
     if not candidates:
         return None
-    # Sort candidates by reward (highest first), tie-breaker newest modification time (mtime)
+    # Sort candidates by duration (cumulative curriculum progress), tie-breaker newest modification time (mtime)
     candidates.sort(key=lambda x: (
-        x["reward"] if x["reward"] is not None else -float('inf'),
+        x["duration"] if x["duration"] is not None else 0,
         x["mtime"]
     ), reverse=True)
     return candidates[0]
@@ -202,14 +202,18 @@ def train_worker(rank, world_size, args, port=None):
     ep_lengths_queue = deque(maxlen=100)
 
     # Reward tracking and preservation baseline
-    baseline_reward = float(resumed_info['reward']) if (resumed_info and resumed_info.get('reward') is not None) else None
-    if baseline_reward is not None:
-        best_reward = baseline_reward
-    else:
+    chunk_info = getattr(args, 'chunk_info', None)
+    if chunk_info is not None:
+        # Reset baseline on every chunk_idx change / torque_mult decrease
+        # so comparison only happens within the current torque level
+        baseline_reward = None
         best_reward = -float('inf')
+    else:
+        baseline_reward = float(resumed_info['reward']) if (resumed_info and resumed_info.get('reward') is not None) else None
+        best_reward = baseline_reward if baseline_reward is not None else -float('inf')
 
     chunk_peak_reward = -float('inf')
-    best_model_state = None
+    best_model_state = {k: v.cpu().clone() for k, v in model.state_dict().items()} if rank == 0 else None
     best_iteration = 0
 
     start_time = time.time()
@@ -361,27 +365,34 @@ def train_worker(rank, world_size, args, port=None):
         sys.stdout.write("\n")
         sys.stdout.flush()
 
-    # Save only if this chunk improves upon the previous best reward (from Rank 0)
+    # Save checkpoint (from Rank 0)
     if rank == 0:
         save_root = os.path.dirname(os.path.abspath(__file__))
-        if getattr(args, 'chunk_info', None) is not None:
-            dur_val = int(round(args.chunk_info['cumulative_min']))
+        chunk_info = getattr(args, 'chunk_info', None)
+        if chunk_info is not None:
+            dur_val = int(round(chunk_info['cumulative_min']))
         else:
             dur_val = int(round(args.duration))
 
         # Check if this run/chunk improved upon the previous best
-        improved = (best_model_state is not None)
-        if baseline_reward is not None:
-            prev_rew_int = int(round(baseline_reward))
-            new_rew_int = int(round(best_reward))
-            if new_rew_int <= prev_rew_int:
-                improved = False
+        if chunk_info is not None:
+            # During torque curriculum: the best model from the current chunk is ALWAYS saved
+            # and passed as the starting point to the next chunk
+            improved = (best_model_state is not None)
+        else:
+            improved = (best_model_state is not None)
+            if baseline_reward is not None:
+                prev_rew_int = int(round(baseline_reward))
+                new_rew_int = int(round(best_reward))
+                if new_rew_int <= prev_rew_int:
+                    improved = False
 
         if improved:
-            model.load_state_dict(best_model_state)
-            rew_val = int(round(best_reward))
+            if best_model_state is not None:
+                model.load_state_dict(best_model_state)
+            rew_val = int(round(best_reward)) if best_reward != -float('inf') else 0
 
-            folder_name = f"movement_lvl1_{dur_val}_{rew_val}"
+            folder_name = f"movement_lvl{args.movement}_{dur_val}_{rew_val}"
             target_dir = os.path.join(save_root, "models", folder_name)
             os.makedirs(target_dir, exist_ok=True)
 
@@ -392,15 +403,18 @@ def train_worker(rank, world_size, args, port=None):
 
             torch.save(model.state_dict(), pt_filepath)
             print("\n" + "=" * 70)
-            print(f"[New Best Checkpoint] Iteration {best_iteration} achieved reward {best_reward:.2f}")
-            if baseline_reward is not None:
-                print(f"[New Best Checkpoint] Improved over baseline: {baseline_reward:.2f} -> {best_reward:.2f} (+{best_reward - baseline_reward:.2f})")
-            print(f"[New Best Checkpoint] Saved PyTorch weights: {pt_filepath}")
+            if chunk_info is not None:
+                print(f"[Saved Chunk Checkpoint] Chunk {chunk_info['chunk_idx']}/{chunk_info['total_chunks']} (Torque: {torque_mult:.2f}x) peak reward: {best_reward:.2f}")
+            else:
+                print(f"[New Best Checkpoint] Iteration {best_iteration} achieved reward {best_reward:.2f}")
+                if baseline_reward is not None:
+                    print(f"[New Best Checkpoint] Improved over baseline: {baseline_reward:.2f} -> {best_reward:.2f} (+{best_reward - baseline_reward:.2f})")
+            print(f"[Saved Checkpoint] Saved PyTorch weights: {pt_filepath}")
 
-            # Export ONNX model for best checkpoint only
+            # Export ONNX model
             export_to_onnx(model, onnx_filepath)
-            print(f"[New Best Checkpoint] Exported ONNX model: {onnx_filepath}")
-            print(f"[New Best Checkpoint] Saved to directory: {target_dir}")
+            print(f"[Saved Checkpoint] Exported ONNX model: {onnx_filepath}")
+            print(f"[Saved Checkpoint] Saved to directory: {target_dir}")
             print("=" * 70)
         else:
             print("\n" + "=" * 70)
@@ -413,7 +427,7 @@ def train_worker(rank, world_size, args, port=None):
                 if best_model_state is not None:
                     model.load_state_dict(best_model_state)
                 rew_val = int(round(best_reward if best_reward != -float('inf') else 0))
-                folder_name = f"movement_lvl1_{dur_val}_{rew_val}"
+                folder_name = f"movement_lvl{args.movement}_{dur_val}_{rew_val}"
                 target_dir = os.path.join(save_root, "models", folder_name)
                 os.makedirs(target_dir, exist_ok=True)
                 onnx_filepath = os.path.join(target_dir, f"{folder_name}.onnx")

@@ -417,19 +417,20 @@ class VectorFighterEnv:
         # 1. Core get-up reward (multiplicative structure following Tao et al. / HUMANUP)
         h_base = float(np.clip((waist_z - 0.25) / (0.8656 - 0.25), 0.0, 1.0))
         h_head = float(np.clip((head_z - 0.35) / (1.45 - 0.35), 0.0, 1.0))
+        h_score = 0.5 * h_base + 0.5 * h_head
         upright = float(np.clip((torso_up_z + 1.0) * 0.5, 0.0, 1.0))
-        r_main = (h_base ** 1.5) * (0.3 + 0.7 * upright) * 4.0
+        r_main = (h_score ** 1.5) * (0.3 + 0.7 * upright) * 4.0
 
         # 2. Rolling over tie-breaker (prone -> supine)
-        # Only give a tiny rolling-over tie-breaker while waist_z < 0.45, not 1.5
-        if waist_z < 0.45:
-            r_roll = 0.2 * max(0.0, (torso_facing_z + 1.0) * 0.5)
+        # Low weight tie-breaker while waist_z < 0.40 so staying on floor is not profitable
+        if waist_z < 0.40:
+            r_roll = 0.05 * max(0.0, (torso_facing_z + 1.0) * 0.5)
         else:
             r_roll = 0.0
 
-        # 3. Upward progress bonus (delta_h > 0) and upward velocity
+        # 3. Continuous signed vertical progress (eliminates oscillation farming) and upward velocity
         delta_h = waist_z - self.prev_waist_z[i]
-        r_vert_prog = 0.6 if delta_h > 0.0 else 0.0
+        r_vert_prog = 2.0 * delta_h
         self.prev_waist_z[i] = waist_z
         r_upward_vel = 0.8 * float(np.clip(vz, 0.0, 1.5)) if waist_z < 0.80 else 0.0
 
