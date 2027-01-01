@@ -113,6 +113,9 @@ class VectorFighterEnv:
         self.perturb_steps = np.zeros(num_envs, dtype=np.int32)
         self.perturb_force = np.zeros(num_envs, dtype=np.float32)
 
+        # Unified 3-state tracking: in RL training, states are 'RECOVERING' or 'STANDING'
+        self.fighter_states = ['STANDING'] * num_envs
+
         self.obs_dim = 31
         self.act_dim = 10
 
@@ -247,7 +250,10 @@ class VectorFighterEnv:
             self.perturb_steps[idx] = 0
             self.perturb_force[idx] = 0.0
             mujoco.mj_forward(self.model, d)
-            self.prev_waist_z[idx] = float(d.xpos[self.waist_id, 2])
+            waist_z = float(d.xpos[self.waist_id, 2])
+            torso_up_z = float(d.xmat[self.torso_id].reshape(3, 3)[2, 2])
+            self.fighter_states[idx] = 'RECOVERING' if (waist_z < 0.70 or torso_up_z <= 0.5) else 'STANDING'
+            self.prev_waist_z[idx] = waist_z
 
         return self.get_observations()
 
@@ -318,7 +324,10 @@ class VectorFighterEnv:
         for i, d in enumerate(self.datas):
             a_env = np.clip(actions[i], -1.0, 1.0)
             # Action smoothing filter: action = 0.7 * new + 0.3 * prev (Fighters, Physics & AI spec)
-            a_smoothed = 0.7 * a_env + 0.3 * self.prev_actions[i]
+            if self.stage == 1:
+                a_smoothed = a_env
+            else:
+                a_smoothed = 0.7 * a_env + 0.3 * self.prev_actions[i]
             act_diff = a_env - self.prev_actions[i]
             self.prev_actions[i] = a_smoothed
 
@@ -337,15 +346,32 @@ class VectorFighterEnv:
                     target = def_val + a_val * (def_val - safe_min)
                 d.ctrl[act_id] = np.clip(target, safe_min, safe_max)
 
-            # Physics substeps (4 * 0.004s = 0.016s)
+            # Unified 3-state control & progressive assist
+            # Compute waist_z and torso orientation before mj_step substeps
+            waist_z = float(d.xpos[self.waist_id, 2])
+            torso_up_z = float(d.xmat[self.torso_id].reshape(3, 3)[2, 2])
+            torso_up_x = float(d.xmat[self.torso_id].reshape(3, 3)[2, 0])
+
             d.xfrc_applied.fill(0)
 
-            # Push perturbations when standing upright (waist_z >= 0.70)
-            # Level 1: moderate perturbations for dynamic balance recovery & stepping reflexes
-            # Level > 1: stronger perturbations
-            if self.movement_level >= 1:
-                waist_z_curr = d.xpos[self.waist_id, 2]
-                if waist_z_curr >= 0.70:
+            if waist_z < 0.70 or torso_up_z <= 0.5:
+                self.fighter_states[i] = 'RECOVERING'
+                # Progressive vertical pull assist:
+                # Ramp smoothly up to max assist force on the floor and decay rapidly back to 0.0 as waist_z nears 0.70
+                s = float(np.clip((0.70 - waist_z) / 0.50, 0.0, 1.0))
+                smooth_s = s * s * (3.0 - 2.0 * s)
+                assist_fz = 250.0 * smooth_s
+                d.xfrc_applied[self.torso_id, 2] = assist_fz
+                # Light upright torque toward vertical
+                assist_ty = float(np.clip(40.0 * torso_up_x * (1.0 - torso_up_z), -30.0, 30.0))
+                d.xfrc_applied[self.torso_id, 4] = assist_ty
+            else:
+                self.fighter_states[i] = 'STANDING'
+                # Strictly 0.0 vertical pull in STANDING
+                d.xfrc_applied[self.torso_id, 2] = 0.0
+
+                # Push perturbation logic active ONLY in STANDING state
+                if self.movement_level >= 1:
                     if self.perturb_steps[i] > 0:
                         d.xfrc_applied[self.torso_id, 0] = self.perturb_force[i]
                         self.perturb_steps[i] -= 1
@@ -364,6 +390,8 @@ class VectorFighterEnv:
 
             for _ in range(4):
                 mujoco.mj_step(self.model, d)
+
+            d.xfrc_applied.fill(0)
 
             self.episode_steps[i] += 1
             self.cmd_timer[i] -= 1
@@ -408,18 +436,17 @@ class VectorFighterEnv:
         waist_z = float(d.xpos[self.waist_id, 2])
         head_z = float(d.xpos[self.head_id, 2])
         vx = float(d.qvel[0])
-        vz = float(d.qvel[1])
 
         mat = d.xmat[self.torso_id].reshape(3, 3)
         torso_up_z = float(mat[2, 2])       # +1.0 = upright, 0.0 = horizontal, -1.0 = inverted
         torso_facing_z = float(mat[2, 0])   # +1.0 = chest facing up (supine), -1.0 = chest facing down (prone)
 
         # 1. Core get-up reward (multiplicative structure following Tao et al. / HUMANUP)
-        h_base = float(np.clip((waist_z - 0.25) / (0.8656 - 0.25), 0.0, 1.0))
-        h_head = float(np.clip((head_z - 0.35) / (1.45 - 0.35), 0.0, 1.0))
-        h_score = 0.5 * h_base + 0.5 * h_head
+        h_base = float(np.clip(waist_z / 0.8656, 0.0, 1.0))
+        h_head = float(np.clip(head_z / 1.45, 0.0, 1.0))
+        h_score = 0.4 * h_base + 0.6 * h_head
         upright = float(np.clip((torso_up_z + 1.0) * 0.5, 0.0, 1.0))
-        r_main = (h_score ** 1.5) * (0.3 + 0.7 * upright) * 4.0
+        r_main = (h_score) * (0.3 + 0.7 * upright) * 4.0  # remove ** 1.5 so small lifts give strong gradient
 
         # 2. Rolling over tie-breaker (prone -> supine)
         # Low weight tie-breaker while waist_z < 0.40 so staying on floor is not profitable
@@ -430,6 +457,7 @@ class VectorFighterEnv:
 
         # 3. Continuous signed vertical progress (eliminates oscillation farming) and upward velocity
         delta_h = waist_z - self.prev_waist_z[i]
+        vz = delta_h / (4 * 0.004)
         r_vert_prog = 2.0 * delta_h
         self.prev_waist_z[i] = waist_z
         r_upward_vel = 0.8 * float(np.clip(vz, 0.0, 1.5)) if waist_z < 0.80 else 0.0
@@ -441,6 +469,8 @@ class VectorFighterEnv:
                     (a_smoothed[7] - a_smoothed[9]) ** 2 +
                     0.5 * (a_smoothed[1] ** 2))
         r_soft_sym = -0.05 * float(diff_sym)
+        if self.stage == 1:
+            r_soft_sym = 0.0
 
         # 5. Transition to Standing Guard & Balance (gated to waist_z >= 0.70 and torso_up_z > 0.5)
         if waist_z >= 0.70 and torso_up_z > 0.5:
@@ -469,6 +499,7 @@ class VectorFighterEnv:
             r_action = 0.0
             r_joint_vel = 0.0
             r_joint_lim = 0.0
+            r_soft_sym = 0.0
         else:
             r_rate = -0.05 * float(np.sum(act_diff ** 2))
             r_action = -0.01 * float(np.sum(a_smoothed ** 2))

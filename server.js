@@ -18,7 +18,7 @@ const sim = new MujocoSimulation();
 await sim.init();
 
 let is_paused = false;
-let is_model_enabled = false;
+let is_model_enabled = true;
 let onnx_session = null;
 let current_model_path = null;
 let current_model_mtime = 0;
@@ -116,6 +116,8 @@ async function findAndLoadLatestModel() {
 			current_model_mtime = bestCandidate.mtimeMs;
 			current_model_meta = meta;
 			console.log(`ONNX model loaded successfully: ${relPath}`);
+			is_model_enabled = true;
+			sim.setModelEnabled(true);
 
 			if (io_instance) {
 				io_instance.emit('model_update', {
@@ -171,6 +173,8 @@ const server = new Server(PORT, __dirname, srv => {
 			model_reward: current_model_meta?.reward ?? null,
 			model_duration: current_model_meta?.duration ?? null,
 			target_pose: sim.limits,
+			fighterState: sim.fighterState,
+			verticalPullPercent: sim.verticalPullPercent,
 			floor: {
 				x: 600,
 				y: 780,
@@ -205,8 +209,31 @@ const server = new Server(PORT, __dirname, srv => {
 
 		socket.on('apply_impact', data => {
 			if (data) {
-				sim.applyImpact(data.part || 'torso', data.forceX || 0, data.forceZ || 0);
+				sim.applyImpact(data.part || data.bodyName || 'torso', data.forceX || data.fx || 0, data.forceZ || data.fz || 0, data);
+				srv.io.emit('fighter_state', { state: sim.fighterState, timer: sim.unconsciousTimer, verticalPullPercent: sim.verticalPullPercent });
 			}
+		});
+
+		socket.on('set_unconscious', data => {
+			const dur = data && typeof data.duration === 'number' ? data.duration : Infinity;
+			sim.setUnconscious(dur);
+			srv.io.emit('fighter_state', { state: sim.fighterState, timer: sim.unconsciousTimer, verticalPullPercent: sim.verticalPullPercent });
+		});
+
+		socket.on('toggle_unconscious', () => {
+			sim.toggleUnconscious();
+			srv.io.emit('fighter_state', { state: sim.fighterState, timer: sim.unconsciousTimer, verticalPullPercent: sim.verticalPullPercent });
+		});
+
+		socket.on('set_fighter_state', data => {
+			if (data && typeof data.state === 'string') {
+				sim.setFighterState(data.state, data.duration || 1.0);
+				srv.io.emit('fighter_state', { state: sim.fighterState, timer: sim.unconsciousTimer, verticalPullPercent: sim.verticalPullPercent });
+			}
+		});
+
+		socket.on('get_fighter_state', () => {
+			socket.emit('fighter_state', { state: sim.fighterState, timer: sim.unconsciousTimer, verticalPullPercent: sim.verticalPullPercent });
 		});
 
 		socket.on('set_ragdoll_blend', data => {
@@ -218,9 +245,16 @@ const server = new Server(PORT, __dirname, srv => {
 		socket.on('reset', () => {
 			sim.release();
 			sim.reset();
-			is_paused = true;
-			srv.io.emit('pause_state', { is_paused: true });
-			srv.io.emit('state', { t: Date.now(), parts: sim.getState() });
+			is_paused = false;
+			srv.io.emit('pause_state', { is_paused: false });
+			srv.io.emit('state', {
+				t: Date.now(),
+				parts: sim.getState(),
+				fighterState: sim.fighterState,
+				unconsciousTimer: sim.unconsciousTimer,
+				verticalPullPercent: sim.verticalPullPercent
+			});
+			srv.io.emit('fighter_state', { state: sim.fighterState, timer: sim.unconsciousTimer, verticalPullPercent: sim.verticalPullPercent });
 			srv.io.emit('target_pose_reset', { target_pose: sim.limits });
 		});
 
@@ -300,12 +334,13 @@ const server = new Server(PORT, __dirname, srv => {
 
 	// Physics Loop at 60 FPS
 	let isInferencing = false;
+	let inferenceCount = 0;
 	const intervalMs = 1000 / 60;
 
 	setInterval(async () => {
 		const isDragging = sim.grabbedBodyId !== null;
 		if (!is_paused || isDragging) {
-			if (!is_paused && is_model_enabled && onnx_session && !isInferencing) {
+			if (!is_paused && is_model_enabled && sim.fighterState !== 'UNCONSCIOUS' && onnx_session && !isInferencing) {
 				isInferencing = true;
 				try {
 					const obs = sim.getObservation(active_command);
@@ -313,9 +348,13 @@ const server = new Server(PORT, __dirname, srv => {
 					const feeds = { observation: inputTensor };
 					const results = await onnx_session.run(feeds);
 					const outputTensor = results.action || results[Object.keys(results)[0]];
-					if (outputTensor && outputTensor.data) {
+					if (outputTensor && outputTensor.data && sim.fighterState !== 'UNCONSCIOUS') {
 						const bypassSmoothing = Boolean(sim.rawStage1Mode);
 						sim.applyActions(outputTensor.data, bypassSmoothing);
+					}
+					inferenceCount++;
+					if (inferenceCount % 600 === 1) {
+						console.log(`[AI Physics] Step ${inferenceCount}: Model actively controlling fighter (state: ${sim.fighterState})`);
 					}
 				} catch (err) {
 					console.error('Inference error:', err.message);
@@ -328,6 +367,12 @@ const server = new Server(PORT, __dirname, srv => {
 		}
 
 		const parts = sim.getState();
-		srv.io.emit('state', { t: Date.now(), parts });
+		srv.io.emit('state', {
+			t: Date.now(),
+			parts,
+			fighterState: sim.fighterState,
+			unconsciousTimer: sim.unconsciousTimer,
+			verticalPullPercent: sim.verticalPullPercent
+		});
 	}, intervalMs);
 });

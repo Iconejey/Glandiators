@@ -14,6 +14,8 @@ class RagdollFighter extends CustomComponent {
 		this.is_model_enabled = true;
 		this.target_pose = null;
 		this.selected_part = null;
+		this.fighter_state = 'STANDING';
+		this.vertical_pull_percent = 0;
 		this.part_to_joint = {
 			head: 'neck',
 			torso: 'spine',
@@ -35,6 +37,7 @@ class RagdollFighter extends CustomComponent {
 			this.target_pose = data.target_pose ?? null;
 			this.model_reward = data.model_reward ?? null;
 			this.model_name = data.model_name ?? null;
+			this.vertical_pull_percent = data.verticalPullPercent ?? 0;
 			this.computeBounds();
 			this.initToolbar();
 			this.updateHud();
@@ -68,6 +71,16 @@ class RagdollFighter extends CustomComponent {
 
 		this.socketListener('raw_stage1_state', data => {
 			this.raw_stage1_mode = data.raw_stage1_mode;
+			this.updateHud();
+		});
+
+		this.socketListener('fighter_state', data => {
+			if (data && data.state) {
+				this.fighter_state = data.state;
+			}
+			if (data && data.verticalPullPercent !== undefined) {
+				this.vertical_pull_percent = data.verticalPullPercent;
+			}
 			this.updateHud();
 		});
 
@@ -118,6 +131,19 @@ class RagdollFighter extends CustomComponent {
 
 		this.socketListener('state', state => {
 			if (!this.skeleton || !state?.parts) return;
+
+			let hudChanged = false;
+			if (state.fighterState && state.fighterState !== this.fighter_state) {
+				this.fighter_state = state.fighterState;
+				hudChanged = true;
+			}
+			if (state.verticalPullPercent !== undefined && state.verticalPullPercent !== this.vertical_pull_percent) {
+				this.vertical_pull_percent = state.verticalPullPercent;
+				hudChanged = true;
+			}
+			if (hudChanged) {
+				this.updateHud();
+			}
 
 			const now = performance.now();
 			const server_t = state.t || Date.now();
@@ -172,17 +198,10 @@ class RagdollFighter extends CustomComponent {
 				this.emit('reset');
 			} else if (e.key === ' ' || e.key?.toLowerCase() === 'p') {
 				this.emit('toggle_pause');
-			} else if (e.key?.toLowerCase() === 'm') {
-				this.emit('toggle_model');
+			} else if (e.key?.toLowerCase() === 'm' || e.key?.toLowerCase() === 'k') {
+				this.emit('toggle_unconscious');
 			} else if (e.key?.toLowerCase() === 'b') {
 				this.emit('toggle_raw_stage1_mode');
-			} else if (e.key?.toLowerCase() === 'f') {
-				const dir = Math.random() > 0.5 ? 1 : -1;
-				this.emit('apply_impact', {
-					part: 'torso',
-					forceX: dir * (80 + 30 * Math.random()),
-					forceZ: 45 + 25 * Math.random()
-				});
 			} else if (this.is_paused && this.selected_part === 'waist' && this.target_pose) {
 				let moved = false;
 				if (e.key === 'ArrowUp') {
@@ -214,21 +233,13 @@ class RagdollFighter extends CustomComponent {
 		});
 
 		document.getElementById('hud-pause')?.addEventListener('click', () => this.emit('toggle_pause'));
-		document.getElementById('hud-model')?.addEventListener('click', () => this.emit('toggle_model'));
 		document.getElementById('hud-raw')?.addEventListener('click', () => this.emit('toggle_raw_stage1_mode'));
+		document.getElementById('hud-state')?.addEventListener('click', () => this.emit('toggle_unconscious'));
 		document.getElementById('hud-reset')?.addEventListener('click', () => {
 			this.snapshots = [];
 			this.render_time = null;
 			this.time_offset = null;
 			this.emit('reset');
-		});
-		document.getElementById('hud-impact')?.addEventListener('click', () => {
-			const dir = Math.random() > 0.5 ? 1 : -1;
-			this.emit('apply_impact', {
-				part: 'torso',
-				forceX: dir * (80 + 30 * Math.random()),
-				forceZ: 45 + 25 * Math.random()
-			});
 		});
 	}
 
@@ -621,7 +632,6 @@ class RagdollFighter extends CustomComponent {
 
 	updateHud() {
 		const $pause = document.getElementById('hud-pause');
-		const $model = document.getElementById('hud-model');
 		const $raw = document.getElementById('hud-raw');
 		const $reward = document.getElementById('hud-reward');
 		if ($pause) {
@@ -631,15 +641,6 @@ class RagdollFighter extends CustomComponent {
 			} else {
 				$pause.textContent = 'RUNNING [P / Space]';
 				$pause.className = 'hud-item hud-running';
-			}
-		}
-		if ($model) {
-			if (this.is_model_enabled) {
-				$model.textContent = 'AI MODEL: ON [M]';
-				$model.className = 'hud-item hud-model-on';
-			} else {
-				$model.textContent = 'AI MODEL: OFF (Dumb Ragdoll) [M]';
-				$model.className = 'hud-item hud-model-off';
 			}
 		}
 		if ($raw) {
@@ -659,6 +660,24 @@ class RagdollFighter extends CustomComponent {
 				$reward.textContent = 'REWARD: --';
 				$reward.title = 'No active model';
 			}
+		}
+		const $state = document.getElementById('hud-state');
+		if ($state) {
+			const s = this.fighter_state || 'STANDING';
+			$state.textContent = `STATE: ${s} [M]`;
+			if (s === 'UNCONSCIOUS') {
+				$state.className = 'hud-item hud-paused';
+			} else if (s === 'RECOVERING') {
+				$state.className = 'hud-item hud-raw-on';
+			} else {
+				$state.className = 'hud-item hud-model-on';
+			}
+		}
+
+		const $pull = document.getElementById('hud-pull');
+		if ($pull) {
+			const pct = Math.max(0, Math.min(100, Math.round(this.vertical_pull_percent || 0)));
+			$pull.textContent = `PULL: ${pct}%`;
 		}
 	}
 }

@@ -66,13 +66,21 @@ export class MujocoSimulation {
 		this.grabTarget = null;
 		this.prevGrabPos = null;
 
-		this.isModelEnabled = false;
+		this.isModelEnabled = true;
 		this.rawStage1Mode = false;
 		this.orderedJoints = ['neck', 'spine', 'front_shoulder', 'front_elbow', 'back_shoulder', 'back_elbow', 'front_hip', 'front_knee', 'back_hip', 'back_knee'];
 
 		// Active Ragdoll Blending: 0.0 = animated control, 1.0 = full ragdoll
 		this.ragdollBlend = 0.0;
 		this.ragdollRecoveryRate = 0.6; // Blends back to control over ~1.6s
+
+		// Unified 3-state control system ('UNCONSCIOUS', 'RECOVERING', 'STANDING')
+		this.fighterState = 'STANDING';
+		this.unconsciousTimer = 0.0;
+		this.unconsciousDuration = 1.0;
+		this.verticalPullPercent = 0;
+		this.waistId = null;
+		this.torsoId = null;
 	}
 
 	setRawStage1Mode(enabled) {
@@ -129,6 +137,9 @@ export class MujocoSimulation {
 			this.model.vis.map.stiffnessrot = 1000.0;
 		}
 
+		this.waistId = this.bodyIds['waist'];
+		this.torsoId = this.bodyIds['torso'];
+
 		this.reset();
 	}
 
@@ -172,6 +183,19 @@ export class MujocoSimulation {
 
 		this.setModelEnabled(this.isModelEnabled);
 		this.mujoco.mj_forward(this.model, this.data);
+
+		// Reset state tracking
+		this.unconsciousTimer = 0.0;
+		this.verticalPullPercent = 0;
+		const waistId = this.waistId ?? this.bodyIds['waist'];
+		const torsoId = this.torsoId ?? this.bodyIds['torso'];
+		if (waistId !== undefined && torsoId !== undefined) {
+			const waistZ = this.data.xpos[waistId * 3 + 2];
+			const torsoUpZ = this.data.xmat[torsoId * 9 + 8];
+			this.fighterState = waistZ < 0.7 || torsoUpZ <= 0.5 ? 'RECOVERING' : 'STANDING';
+		} else {
+			this.fighterState = 'STANDING';
+		}
 	}
 
 	setModelEnabled(enabled) {
@@ -308,6 +332,55 @@ export class MujocoSimulation {
 		} else if (this.isModelEnabled) {
 			this.ragdollBlend = Math.min(1.0, this.ragdollBlend + 0.35 * intensity);
 		}
+
+		// Critical hit / KO detection: triggers UNCONSCIOUS pure ragdoll state for configurable duration (default 1.0s)
+		const forceMag = Math.hypot(forceX, forceZ);
+		const isCritical = Boolean(options.critical || options.isCritical || options.knockout || forceMag >= 150.0);
+		if (isCritical) {
+			const dur = typeof options.unconsciousDuration === 'number' && options.unconsciousDuration > 0 ? options.unconsciousDuration : 1.0;
+			this.setUnconscious(dur);
+		}
+	}
+
+	setUnconscious(duration = Infinity) {
+		this.fighterState = 'UNCONSCIOUS';
+		this.unconsciousTimer = typeof duration === 'number' ? Math.max(0.0, duration) : Infinity;
+		// AI model actions: OFF (disable actuation so joints go completely limp / pure ragdoll)
+		if (this.model && this.mujoco) {
+			this.model.opt.disableflags |= this.mujoco.mjtDisableBit.mjDSBL_ACTUATION.value;
+			if (this.data && this.data.ctrl) {
+				this.data.ctrl.fill(0);
+			}
+		}
+	}
+
+	toggleUnconscious() {
+		if (this.fighterState === 'UNCONSCIOUS') {
+			this.unconsciousTimer = 0.0;
+			const waistId = this.waistId ?? this.bodyIds['waist'];
+			const torsoId = this.torsoId ?? this.bodyIds['torso'];
+			const waistZ = this.data.xpos[waistId * 3 + 2];
+			const torsoUpZ = this.data.xmat[torsoId * 9 + 8];
+			this.fighterState = waistZ < 0.7 || torsoUpZ <= 0.5 ? 'RECOVERING' : 'STANDING';
+			if (this.isModelEnabled && this.model && this.mujoco) {
+				this.model.opt.disableflags &= ~this.mujoco.mjtDisableBit.mjDSBL_ACTUATION.value;
+			}
+		} else {
+			this.setUnconscious(Infinity);
+		}
+		return this.fighterState;
+	}
+
+	setFighterState(state, duration = 1.0) {
+		if (state === 'UNCONSCIOUS') {
+			this.setUnconscious(duration);
+		} else if (state === 'RECOVERING' || state === 'STANDING') {
+			this.fighterState = state;
+			this.unconsciousTimer = 0.0;
+			if (this.isModelEnabled && this.model && this.mujoco) {
+				this.model.opt.disableflags &= ~this.mujoco.mjtDisableBit.mjDSBL_ACTUATION.value;
+			}
+		}
 	}
 
 	setRagdollBlend(blend) {
@@ -389,10 +462,59 @@ export class MujocoSimulation {
 	step() {
 		if (!this.model || !this.data) return;
 
+		const dt = 0.016; // 60 FPS control step interval (4 * 0.004s)
+
+		// 1. Handle UNCONSCIOUS state & timer (only auto-expires if duration was finite, e.g. from impacts)
+		if (this.fighterState === 'UNCONSCIOUS') {
+			if (Number.isFinite(this.unconsciousTimer) && this.unconsciousTimer > 0) {
+				this.unconsciousTimer -= dt;
+				if (this.unconsciousTimer <= 0) {
+					this.unconsciousTimer = 0.0;
+					this.fighterState = 'RECOVERING';
+					// When conscious, re-enable model actuation if model is enabled
+					if (this.isModelEnabled && this.model && this.mujoco) {
+						this.model.opt.disableflags &= ~this.mujoco.mjtDisableBit.mjDSBL_ACTUATION.value;
+					}
+				}
+			}
+		}
+
+		// 2. State transition check for conscious states
+		const waistId = this.waistId ?? this.bodyIds['waist'];
+		const torsoId = this.torsoId ?? this.bodyIds['torso'];
+		const waistZ = this.data.xpos[waistId * 3 + 2];
+		const torsoUpZ = this.data.xmat[torsoId * 9 + 8];
+		const torsoUpX = this.data.xmat[torsoId * 9 + 6];
+
+		if (this.fighterState !== 'UNCONSCIOUS') {
+			if (waistZ < 0.7 || torsoUpZ <= 0.5) {
+				this.fighterState = 'RECOVERING';
+			} else {
+				this.fighterState = 'STANDING';
+			}
+		}
+
+		// 3. Progressive vertical pull assist (exact curve matching env.py)
+		let assistFz = 0.0;
+		let assistTy = 0.0;
+		if (this.fighterState === 'RECOVERING') {
+			const s = Math.max(0.0, Math.min(1.0, (0.7 - waistZ) / 0.5));
+			const smoothS = s * s * (3.0 - 2.0 * s);
+			assistFz = 250.0 * smoothS;
+			assistTy = Math.max(-30.0, Math.min(30.0, 40.0 * torsoUpX * (1.0 - torsoUpZ)));
+			this.verticalPullPercent = Math.round(smoothS * 100);
+		} else {
+			this.verticalPullPercent = 0;
+		}
+
 		// 4 substeps of 0.004s = 0.016s per frame (~60 FPS)
 		for (let s = 0; s < 4; s++) {
 			// Apply soft joint limits & passive tension to generalized forces
 			this.applySoftJointLimitsAndPassiveTension();
+
+			if (this.data && this.data.xfrc_applied) {
+				this.data.xfrc_applied.fill(0);
+			}
 
 			if (this.grabbedBodyId !== null && this.pert && this.pert.active) {
 				this.mujoco.mjv_applyPerturbForce(this.model, this.data, this.pert);
@@ -407,11 +529,20 @@ export class MujocoSimulation {
 					this.data.xfrc_applied[offset + 0] = (fx / fn) * maxForce;
 					this.data.xfrc_applied[offset + 2] = (fz / fn) * maxForce;
 				}
-			} else if (this.data && this.data.xfrc_applied) {
-				this.data.xfrc_applied.fill(0);
+			}
+
+			// Apply recovery assist on torso
+			if (assistFz > 0 || assistTy !== 0) {
+				const offset = torsoId * 6;
+				this.data.xfrc_applied[offset + 2] += assistFz;
+				this.data.xfrc_applied[offset + 4] += assistTy;
 			}
 
 			this.mujoco.mj_step(this.model, this.data);
+		}
+
+		if (this.data && this.data.xfrc_applied) {
+			this.data.xfrc_applied.fill(0);
 		}
 
 		// Active ragdoll recovery
@@ -433,14 +564,13 @@ export class MujocoSimulation {
 		}
 
 		// Check for runaway position (e.g. shot to space) or NaN coordinates
-		const waistId = this.bodyIds['waist'];
-		const waistZ = this.data.xpos ? this.data.xpos[waistId * 3 + 2] : 0.8656;
-		const waistX = this.data.xpos ? this.data.xpos[waistId * 3 + 0] : 0.0;
-		const isPosInvalid = !Number.isFinite(this.data.qpos[0]) || !Number.isFinite(this.data.qpos[1]) || !Number.isFinite(waistZ);
+		const currWaistZ = this.data.xpos ? this.data.xpos[waistId * 3 + 2] : 0.8656;
+		const currWaistX = this.data.xpos ? this.data.xpos[waistId * 3 + 0] : 0.0;
+		const isPosInvalid = !Number.isFinite(this.data.qpos[0]) || !Number.isFinite(this.data.qpos[1]) || !Number.isFinite(currWaistZ);
 
 		// If user is not holding the ragdoll and it flies to space or is NaN, recover to arena
-		if (isPosInvalid || (this.grabbedBodyId === null && (waistZ > 25.0 || waistZ < -2.0 || Math.abs(waistX) > 30.0))) {
-			console.warn(`[Simulation Warning] Ragdoll instability detected (waistZ: ${waistZ.toFixed(2)}, waistX: ${waistX.toFixed(2)}). Recovering pose.`);
+		if (isPosInvalid || (this.grabbedBodyId === null && (currWaistZ > 25.0 || currWaistZ < -2.0 || Math.abs(currWaistX) > 30.0))) {
+			console.warn(`[Simulation Warning] Ragdoll instability detected (waistZ: ${currWaistZ.toFixed(2)}, waistX: ${currWaistX.toFixed(2)}). Recovering pose.`);
 			this.reset();
 		}
 	}
@@ -547,7 +677,7 @@ export class MujocoSimulation {
 	}
 
 	applyActions(actions, bypassSmoothing = false) {
-		if (!this.model || !this.data || !actions || !this.isModelEnabled) return;
+		if (!this.model || !this.data || !actions || !this.isModelEnabled || this.fighterState === 'UNCONSCIOUS') return;
 		if (!this.prevActions) this.prevActions = new Float32Array(this.orderedJoints.length);
 
 		const isRaw = Boolean(bypassSmoothing || this.rawStage1Mode);
